@@ -8,7 +8,9 @@ import { devTestContentRewrites } from "./scripts/lib/dev-test-content";
 const basePath = (process.env.NEXT_PUBLIC_BASE_PATH || "").replace(/\/+$/, "");
 
 // Other machines on the LAN testing `next dev` (e.g. NEXT_DEV_ORIGINS=192.168.1.196): Next blocks their dev requests otherwise
-const devOrigins = (process.env.NEXT_DEV_ORIGINS || "").split(",").map((o) => o.trim()).filter(Boolean);
+const devOrigins = Array.from(
+  new Set(["127.0.0.1", ...(process.env.NEXT_DEV_ORIGINS || "").split(",").map((o) => o.trim()).filter(Boolean)]),
+);
 
 // A git worktree's node_modules live in the main checkout, outside the folder Turbopack takes as its root: name the
 // main checkout here (NEXT_TURBOPACK_ROOT=/path/to/librecorsa) to build or run a worktree with Turbopack
