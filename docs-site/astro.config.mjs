@@ -38,6 +38,9 @@ export default defineConfig({
         ...groups.map((label) => ({ label, items: PAGES.filter((p) => p.group === label).map(page) })),
       ],
       customCss: ["@fontsource-variable/geist", "@fontsource-variable/geist-mono", "./src/styles/theme.css"],
+      components: {
+        Search: "./src/components/Search.astro",
+      },
       lastUpdated: false,
       credits: false,
     }),
