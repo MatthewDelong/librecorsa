@@ -89,7 +89,7 @@
     "refusedTriggers": "{button} is assigned to {pedal, select, throttle {throttle} brake {brake} other {clutch}}. Press another button, or move pedals to the right stick.",
     "refusedTriggersLeft": "{button} is assigned to {pedal, select, throttle {throttle} brake {brake} other {clutch}}. Press another button, or move pedals to the left stick.",
     "capturing": "Press a controller button (Esc to cancel, times out in {seconds} s)",
-    "moveOrPress": "Move stick or press",
+    "moveOrPress": "Push a stick or press",
     "pressForPedal": "Push a stick or press a button for {pedal}",
     "pedalAria": "{pedal}: {source}. Change",
     "capturingPedal": "Push a stick or press a button (Esc to cancel, times out in {seconds} s)",
