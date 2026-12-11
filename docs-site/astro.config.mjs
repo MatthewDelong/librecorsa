@@ -3,6 +3,7 @@
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import { PAGES } from "./pages.mjs";
+import rehypeScrollableTables from "./src/plugins/rehype-scrollable-tables.mjs";
 
 const page = ({ slug }) => slug;
 const groups = [...new Set(PAGES.flatMap((p) => (p.group ? [p.group] : [])))];
@@ -10,6 +11,7 @@ const groups = [...new Set(PAGES.flatMap((p) => (p.group ? [p.group] : [])))];
 export default defineConfig({
   site: "https://docs.librecorsa.org",
   integrations: [
+    rehypeScrollableTables(),
     starlight({
       title: "LibreCorsa docs",
       description:
