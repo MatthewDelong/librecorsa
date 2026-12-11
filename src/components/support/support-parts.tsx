@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Button, type ButtonSize, type ButtonVariant } from "@/components/ui/Button";
+import { LiveRegion } from "@/components/ui/LiveRegion";
 import { Icon, type IconName } from "@/components/ui/icons";
 import { cx } from "@/components/ui/styles";
 import { SiteSection } from "@/components/home/SitePage";
@@ -202,6 +203,9 @@ export function SupporterCodeBox({ className }: { className?: string }) {
           <Button size="md" variant="secondary" icon={<Icon name={copied ? "check" : "copy"} />} onClick={() => copy(done.code)}>
             {copied ? "Copied" : "Copy"}
           </Button>
+          <LiveRegion as="span" politeness="polite" visuallyHidden>
+            {copied ? "Copied" : ""}
+          </LiveRegion>
           {done.supporter ? (
             <span className="lc-hint">{done.monthly ? "Monthly Supporter badge active. Thank you." : "Supporter badge active. Thank you."}</span>
           ) : null}
@@ -219,7 +223,9 @@ export function SupporterCodeBox({ className }: { className?: string }) {
           <Button size="md" variant="secondary" onClick={ask} disabled={state === "loading"}>
             {state === "loading" ? "Loading code…" : "Show my code"}
           </Button>
-          {state === "failed" ? <span className="lc-hint">Couldn’t load a code right now. Try again shortly.</span> : null}
+          <LiveRegion as="span" politeness="assertive" visuallyHidden={state !== "failed"} className={state === "failed" ? "lc-hint" : undefined}>
+            {state === "failed" ? "Couldn’t load a code right now. Try again shortly." : ""}
+          </LiveRegion>
         </div>
       )}
       <p className="lc-hint m-0">Forgot to include your code? Email me your driver name and I’ll add the badge manually.</p>

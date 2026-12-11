@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl/react";
-import { Button, Card, ConfirmDialog, SettingRow } from "@/components/ui";
+import { Button, Card, ConfirmDialog, LiveRegion, SettingRow } from "@/components/ui";
 import { Badge } from "@/components/ui/Badge";
 import { Icon } from "@/components/ui/icons";
 import { accountActions, useAccountState, type AccountState } from "@/lib/account/account-store";
@@ -66,23 +66,39 @@ export function AccountPanel({ where }: { where: AccountWhere }) {
   /** What the last thing done here said once the account went (deleted) */
   const [note, setNote] = useState<"deleted" | "deletedLaps" | null>(null);
   if (state.phase === "off") return null;
-  if (state.phase === "loading") return <Quiet>{tx("checking")}</Quiet>;
-  if (state.phase === "signed-out") return <SignedOut where={where} state={state} note={note ? tx(note) : null} />;
-  if (!state.account) return <Quiet>{tx("checking")}</Quiet>;
+  const shownNote = state.phase === "signed-out" && note ? tx(note) : null;
   return (
-    <SignedIn
-      where={where}
-      state={state}
-      account={state.account}
-      onDeleted={(removedLaps) => setNote(removedLaps ? "deletedLaps" : "deleted")}
-    />
+    <>
+      <LiveRegion politeness="polite" className={shownNote ? undefined : "-mb-3"}>
+        {shownNote ? (
+          <p className="lc-body m-0 flex items-center gap-2 px-1 text-lc-chalk">
+            <Icon name="success" size="md" className="text-lc-gain" />
+            {shownNote}
+          </p>
+        ) : null}
+      </LiveRegion>
+      {state.phase === "loading" ? (
+        <Quiet>{tx("checking")}</Quiet>
+      ) : state.phase === "signed-out" ? (
+        <SignedOut where={where} state={state} />
+      ) : !state.account ? (
+        <Quiet>{tx("checking")}</Quiet>
+      ) : (
+        <SignedIn
+          where={where}
+          state={state}
+          account={state.account}
+          onDeleted={(removedLaps) => setNote(removedLaps ? "deletedLaps" : "deleted")}
+        />
+      )}
+    </>
   );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Signed out
 
-function SignedOut({ where, state, note }: { where: AccountWhere; state: AccountState; note: string | null }) {
+function SignedOut({ where, state }: { where: AccountWhere; state: AccountState }) {
   const tx = useTranslations("settings.account.signedOut");
   const desktop = useInDesktopApp();
   const launcher = useInLauncher();
@@ -123,12 +139,6 @@ function SignedOut({ where, state, note }: { where: AccountWhere; state: Account
 
   return (
     <>
-      {note ? (
-        <p className="lc-body m-0 flex items-center gap-2 px-1 text-lc-chalk">
-          <Icon name="success" size="md" className="text-lc-gain" />
-          {note}
-        </p>
-      ) : null}
       {/* On /account the page's own heading already says Account */}
       <Card
         title={where === "page" ? tx("titlePage") : tx("title")}
