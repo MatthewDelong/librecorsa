@@ -582,8 +582,8 @@ const onStick = (env: SettingsEnv) => PAD_PEDALS.some((p) => env.settings.padTun
 
 /**
  * The stick that steers (#342). While a stick steers, stick pedals never share it: moving the steering onto the stick
- * they are on takes them to the other stick (`syncPedalsForSteerStick`). While phone tilt or gyro steering is on,
- * pedals stay where the player mapped them on either stick.
+ * they are on takes them to the other stick (`syncPedalsForSteerStick`). While phone tilt steers instead, pedals stay
+ * where the player mapped them on either stick (gyro steering only adds to the stick, so it keeps the rule).
  */
 export const steerStick = choice("segmented", {
   id: "steerStick",
@@ -599,10 +599,7 @@ export const steerStick = choice("segmented", {
   write: (env, id) =>
     env.update((s) => {
       const stick = id as PadSteerStick;
-      const pedalSources = syncPedalsForSteerStick(s.padTuning.pedalSources, stick, {
-        phoneTilt: s.padTuning.phoneTilt,
-        gyroSteer: s.dualSense.gyroSteer,
-      });
+      const pedalSources = syncPedalsForSteerStick(s.padTuning.pedalSources, stick, { phoneTilt: s.padTuning.phoneTilt });
       return { ...s, padTuning: { ...s.padTuning, steerStick: stick, pedalSources } };
     }),
   initial: () => DEFAULT_PLAYER_SETTINGS.padTuning.steerStick,
@@ -933,10 +930,7 @@ export const phoneTilt = toggle({
     env.update((s) => {
       const pedalSources = on
         ? s.padTuning.pedalSources
-        : syncPedalsForSteerStick(s.padTuning.pedalSources, s.padTuning.steerStick, {
-            phoneTilt: false,
-            gyroSteer: s.dualSense.gyroSteer,
-          });
+        : syncPedalsForSteerStick(s.padTuning.pedalSources, s.padTuning.steerStick, { phoneTilt: false });
       return { ...s, padTuning: { ...s.padTuning, phoneTilt: on, pedalSources } };
     });
   },

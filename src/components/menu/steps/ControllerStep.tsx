@@ -174,11 +174,10 @@ export function ControllerButtonsCard() {
   const [pedalRefused, setPedalRefused] = useState<Exclude<RebindPadPedalResult, { kind: "bound" }> | null>(null);
   const [showMap, setShowMap] = useState(false);
   const sources = settings.padTuning.pedalSources;
-  // The stick pedals are on the stick that doesn't steer (#342); with phone tilt or gyro steering, both sticks are free
+  // The stick pedals are on the stick that doesn't steer (#342); with phone tilt steering, both sticks are free
   const steer = settings.padTuning.steerStick;
   const phoneTiltOn = settings.padTuning.phoneTilt;
-  const gyroOn = settings.dualSense.gyroSteer;
-  const activeSteer = activePadSteerStick(steer, { phoneTilt: phoneTiltOn, gyroSteer: gyroOn });
+  const activeSteer = activePadSteerStick(steer, { phoneTilt: phoneTiltOn });
   const steerRight = steer === "right";
   const pedalSet = matchPedalSet(sources, steer);
 
@@ -220,7 +219,7 @@ export function ControllerButtonsCard() {
           s.padButtons,
           pedal,
           source,
-          activePadSteerStick(s.padTuning.steerStick, { phoneTilt: s.padTuning.phoneTilt, gyroSteer: s.dualSense.gyroSteer }),
+          activePadSteerStick(s.padTuning.steerStick, { phoneTilt: s.padTuning.phoneTilt }),
         );
         return again.kind === "bound"
           ? { ...s, padButtons: again.padButtons, padTuning: { ...s.padTuning, pedalSources: again.pedalSources } }

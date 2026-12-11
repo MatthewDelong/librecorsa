@@ -655,7 +655,7 @@ check('steer with the right stick: the stick pedals go to the left stick, and ba
   assert.equal(saved.steerStick, 'right');
   assert.deepEqual(saved.pedalSources, moved);
 });
-check('split-stick pedals with tilt or gyro steering survive save/load and settings changes; stick steering still moves them', () => {
+check('split-stick pedals with tilt steering survive save/load and settings changes; stick steering (gyro too) still moves them', () => {
   const splitDown: PadPedalSources = {
     throttle: { kind: 'axis', axis: 3, sign: -1 },
     brake: { kind: 'axis', axis: 1, sign: 1 },
@@ -668,9 +668,9 @@ check('split-stick pedals with tilt or gyro steering survive save/load and setti
   };
   assert.equal(activePadSteerStick('left', { phoneTilt: true }), null);
   assert.equal(activePadSteerStick('right', { phoneTilt: true }), null);
-  assert.equal(activePadSteerStick('right', { gyroSteer: true }), null);
-  assert.equal(activePadSteerStick('left', { phoneTilt: false, gyroSteer: false }), 'left');
-  assert.equal(activePadSteerStick('right', { phoneTilt: false, gyroSteer: false }), 'right');
+  assert.equal(activePadSteerStick('left', { phoneTilt: false }), 'left');
+  assert.equal(activePadSteerStick('right', { phoneTilt: false }), 'right');
+  assert.equal(activePadSteerStick(undefined), 'left');
 
   // Phone tilt on: split-stick pedals survive a save/load round trip regardless of steerStick
   for (const steerStick of ['left', 'right'] as const) {
@@ -691,7 +691,7 @@ check('split-stick pedals with tilt or gyro steering survive save/load and setti
     );
   }
 
-  // Gyro steering on: split-stick pedals also survive save/load with steerStick right
+  // Gyro steering adds to the steering stick (combineStickAndGyro), so it doesn't free it: a pedal there still moves off
   const gyroRaw = JSON.parse(
     JSON.stringify({
       ...DEFAULT_PLAYER_SETTINGS,
@@ -700,8 +700,10 @@ check('split-stick pedals with tilt or gyro steering survive save/load and setti
     }),
   );
   const gyroLoaded = parsePlayerSettings(gyroRaw);
-  assert.deepEqual(gyroLoaded.padTuning.pedalSources, splitDown, 'gyroSteer keeps split sticks on load');
-  assert.equal(syncPedalsForSteerStick(splitDown, 'left', { gyroSteer: true }), splitDown);
+  assert.ok(
+    !Object.values(gyroLoaded.padTuning.pedalSources).some((src) => src?.kind === 'axis' && (src.axis === 2 || src.axis === 3)),
+    'gyro steering with the right stick steering keeps no pedal on the right stick',
+  );
 
   // Reading split-stick pedals drives throttle from right stick and brake from left stick
   const reader = new DeviceInputReader();
@@ -716,11 +718,11 @@ check('split-stick pedals with tilt or gyro steering survive save/load and setti
   near(f.throttle, 1);
   near(f.brake, 1);
 
-  // With stick steering active (no tilt / gyro), moving to left-stick steering still moves left-stick brake off the left stick
-  const movedLeft = syncPedalsForSteerStick(splitDown, 'left', { phoneTilt: false, gyroSteer: false });
+  // With stick steering active (no tilt), moving to left-stick steering still moves left-stick brake off the left stick
+  const movedLeft = syncPedalsForSteerStick(splitDown, 'left', { phoneTilt: false });
   assert.deepEqual(movedLeft, STICK_SOURCES, 'left-stick steering moves left-stick brake onto right stick down');
   // When both throttle and brake were pushed up on their own sticks, moving brake off left stick flips its sign so they never collide
-  const movedNoClash = syncPedalsForSteerStick(splitBothUp, 'left', { phoneTilt: false, gyroSteer: false });
+  const movedNoClash = syncPedalsForSteerStick(splitBothUp, 'left', { phoneTilt: false });
   assert.deepEqual(movedNoClash, STICK_SOURCES, 'no collision onto throttle half-axis');
 });
 check('rebindPadPedal & newlyPressedPadPedal: separate throttle/brake mapping, stick protection, swaps and capture', () => {
@@ -728,7 +730,7 @@ check('rebindPadPedal & newlyPressedPadPedal: separate throttle/brake mapping, s
   const leftDown = { kind: 'axis' as const, axis: 1, sign: 1 as const };
   const lb = { kind: 'button' as const, button: 4 };
 
-  // With phone tilt / gyro (steerStick null), either stick can be bound separately
+  // With phone tilt (steerStick null), either stick can be bound separately
   const r1 = rebindPadPedal(DEFAULT_PAD_PEDAL_SOURCES, DEFAULT_PAD_BUTTONS, 'throttle', rightUp, null);
   assert.equal(r1.kind, 'bound');
   const r2 = rebindPadPedal(r1.pedalSources, r1.padButtons, 'brake', leftDown, null);

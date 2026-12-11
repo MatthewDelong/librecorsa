@@ -432,14 +432,14 @@ export function pedalSetSources(set: PadPedalSet, steer: PadSteerStick = DEFAULT
 }
 
 /**
- * The stick that steers when a stick owns steering, or null while phone tilt or gyro steering is on (so both sticks
- * stay free for pedals).
+ * The stick that steers, or null while phone tilt steers instead (so both sticks stay free for pedals). Gyro steering
+ * doesn't free it: the gyro adds to the steering stick rather than replacing it (`combineStickAndGyro`).
  */
 export function activePadSteerStick(
   steerStick: PadSteerStick | undefined,
-  opts?: { phoneTilt?: boolean; gyroSteer?: boolean },
+  opts?: { phoneTilt?: boolean },
 ): PadSteerStick | null {
-  if (opts?.phoneTilt || opts?.gyroSteer) return null;
+  if (opts?.phoneTilt) return null;
   return steerStick ?? DEFAULT_PAD_STEER_STICK;
 }
 
@@ -447,7 +447,7 @@ export function activePadSteerStick(
  * `sources` with no pedal on the stick that steers: a pedal on a stick axis there moves to the same axis of the other
  * stick (flipping to the opposite half if the other main pedal already sits on that half). A stick can't steer and
  * work a pedal, so moving the steering to the right stick takes the stick pedals to the left one (and back). Passing
- * `null` (when phone tilt or gyro steers instead of a stick) leaves `sources` untouched.
+ * `null` (when phone tilt steers instead of a stick) leaves `sources` untouched.
  */
 export function pedalsOffSteerStick(sources: PadPedalSources, steer: PadSteerStick | null | undefined): PadPedalSources {
   if (steer === null) return sources;
@@ -469,13 +469,13 @@ export function pedalsOffSteerStick(sources: PadPedalSources, steer: PadSteerSti
 }
 
 /**
- * Keeps pedal axes off the steering stick whenever a stick steers; while phone tilt or gyro steering is on, pedals on
- * either stick stay where the player mapped them.
+ * Keeps pedal axes off the steering stick whenever a stick steers; while phone tilt steers, pedals on either stick stay
+ * where the player mapped them.
  */
 export function syncPedalsForSteerStick(
   sources: PadPedalSources,
   steerStick: PadSteerStick | undefined,
-  opts?: { phoneTilt?: boolean; gyroSteer?: boolean },
+  opts?: { phoneTilt?: boolean },
 ): PadPedalSources {
   return pedalsOffSteerStick(sources, activePadSteerStick(steerStick, opts));
 }

@@ -17,7 +17,6 @@ import {
 import { gyroSource } from "@/lib/input/gyro-source";
 import { dualSenseHid } from "@/lib/input/webhid-dualsense";
 import { dualShock4Hid } from "@/lib/input/webhid-dualshock4";
-import { syncPedalsForSteerStick } from "@/lib/input/bindings";
 import type { DualSenseSettings } from "@/lib/settings/player-settings";
 import { TrackMeter } from "./setup-ui";
 
@@ -39,16 +38,6 @@ function gyroRows(blocked: string | null, tx: GyroText): { on: RowDef; lock: Row
       hint: tx("toggleHint"),
       off: () => blocked,
       ...ds("gyroSteer"),
-      write: (env, on) =>
-        env.update((s) => {
-          const pedalSources = on
-            ? s.padTuning.pedalSources
-            : syncPedalsForSteerStick(s.padTuning.pedalSources, s.padTuning.steerStick, {
-                phoneTilt: s.padTuning.phoneTilt,
-                gyroSteer: false,
-              });
-          return { ...s, dualSense: { ...s.dualSense, gyroSteer: on }, padTuning: { ...s.padTuning, pedalSources } };
-        }),
     }),
     lock: slider({
       id: "dualSenseGyroLock",

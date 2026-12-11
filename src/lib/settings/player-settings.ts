@@ -1144,14 +1144,10 @@ function parsePedalSource(v: unknown): PadPedalSource | null | undefined {
 /**
  * Each pedal's saved source; a missing or broken one takes its default. A pedal with a source by default (the throttle,
  * the brake) cannot be saved off the controller: null there takes the default too. While a stick steers on the right
- * (#342) no pedal stays on it: one there moves to the left stick (`pedalsOffSteerStick`); while phone tilt or gyro
- * steers (no stick owns steering), or with the left steering, the sources load as saved
+ * (#342) no pedal stays on it: one there moves to the left stick (`pedalsOffSteerStick`); while phone tilt steers (no
+ * stick owns steering), or with the left steering, the sources load as saved
  */
-function parsePedalSources(
-  v: unknown,
-  steerStick: PadSteerStick,
-  opts?: { phoneTilt?: boolean; gyroSteer?: boolean },
-): PadPedalSources {
+function parsePedalSources(v: unknown, steerStick: PadSteerStick, opts?: { phoneTilt?: boolean }): PadPedalSources {
   let out = { ...DEFAULT_PAD_PEDAL_SOURCES };
   if (!isObj(v)) return out;
   for (const p of PAD_PEDALS) {
@@ -1165,7 +1161,7 @@ function parsePedalSources(
   return out;
 }
 
-function parsePadTuning(v: unknown, gyroSteer = false): PadTuning {
+function parsePadTuning(v: unknown): PadTuning {
   const d = DEFAULT_PAD_TUNING;
   if (!isObj(v)) return structuredClone(d);
   const steerStick = oneOf(v.steerStick, PAD_STEER_STICKS, d.steerStick);
@@ -1178,7 +1174,7 @@ function parsePadTuning(v: unknown, gyroSteer = false): PadTuning {
     throttleGamma: num(v.throttleGamma, 0.5, 3, d.throttleGamma),
     brakeGamma: num(v.brakeGamma, 0.5, 3, d.brakeGamma),
     // Saves from before pedal sources have none: the triggers, as they drove
-    pedalSources: parsePedalSources(v.pedalSources, steerStick, { phoneTilt, gyroSteer }),
+    pedalSources: parsePedalSources(v.pedalSources, steerStick, { phoneTilt }),
     stickPedalDeadzone: num(v.stickPedalDeadzone, 0, 0.3, d.stickPedalDeadzone),
     triggerRumble: bool(v.triggerRumble, d.triggerRumble),
     triggerSlipAlwaysOn: bool(v.triggerSlipAlwaysOn, d.triggerSlipAlwaysOn),
@@ -1433,7 +1429,6 @@ export function parsePlayerSettings(raw: unknown): PlayerSettings {
   const d = DEFAULT_PLAYER_SETTINGS;
   // A copy: handing out the shared defaults would let any in-place edit corrupt them for the rest of the session
   if (!isObj(raw)) return structuredClone(defaultPlayerSettings());
-  const dualSense = parseDualSense(raw.dualSense);
   return {
     device: oneOf(raw.device, ["keyboard", "controller", "wheel"] as const, d.device),
     keys: parseKeys(raw.keys),
@@ -1461,14 +1456,14 @@ export function parsePlayerSettings(raw: unknown): PlayerSettings {
     cameraNudges: parseCameraNudges(raw.cameraNudges),
     cameraFeel: parseCameraFeel(raw.cameraFeel),
     padTuning: isObj(raw.padTuning)
-      ? parsePadTuning(raw.padTuning, dualSense.gyroSteer)
+      ? parsePadTuning(raw.padTuning)
       : // Older saves only have the preset: start the tuning from it
         {
           ...parsePadTuning(undefined),
           steeringRate: PAD_SENSITIVITY[oneOf(raw.padSensitivity, Object.keys(PAD_SENSITIVITY) as PadSensitivity[], d.padSensitivity)].steeringRate,
           deadzone: PAD_SENSITIVITY[oneOf(raw.padSensitivity, Object.keys(PAD_SENSITIVITY) as PadSensitivity[], d.padSensitivity)].deadzone,
         },
-    dualSense,
+    dualSense: parseDualSense(raw.dualSense),
     gamepadEvents: bool(raw.gamepadEvents, d.gamepadEvents),
     keyboardTuning: parseKeyboardTuning(raw.keyboardTuning),
     hud: parseHud(raw.hud),
