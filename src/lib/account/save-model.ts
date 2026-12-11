@@ -132,6 +132,8 @@ export const KEY_CLASSES: Readonly<Record<string, KeyClass>> = {
   [SYNC_STATE_KEY]: "device",
   [RELOAD_MARK_KEY]: "device",
   // Rebuilt from IndexedDB, or fetched from the boards
+  "librecorsa.bestLapSummaries.v2": "rebuilt",
+  // The index before it named mod cars: removed when v2 is written
   "librecorsa.bestLapSummaries.v1": "rebuilt",
   "librecorsa.bestLapsUpdatedAt": "rebuilt",
   "lc.boardBest": "rebuilt",
@@ -323,34 +325,51 @@ const fieldHash = (field: string, value: unknown) => hashValue(accountShare(fiel
 
 /**
  * Members an account settings field gained after player accounts went live, with their defaults (Nov 2026: the
- * spotter's, and the AI races' pit stops). A device whose last sync came before one of them agreed on the field
- * without it, and the first save of the newer build stores the default: that is no choice of the player's, so it must
- * not outweigh what another device chose for the field. A new member of an account field goes here too: the verify
- * suite checks every member against the fields as they were then, and these defaults against the settings' own.
+ * spotter's, and the AI races' pit stops; Dec 2026: the AI race's length, laps or time, and its Fuel use rule). A device
+ * whose last sync came before one of them agreed on the field without it, and the first save of the newer build stores
+ * the default: that is no choice of the player's, so it must not outweigh what another device chose for the field. A new
+ * member of an account field goes here too: the verify suite checks every member against the fields as they were then,
+ * and these defaults against the settings' own.
  */
 export const LATER_ACCOUNT_MEMBERS: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   audio: { spotter: false, spotterVoice: "jim", spotterRadio: true },
-  race: { pitStops: 0 },
+  race: { pitStops: 0, length: "laps", minutes: 15, fuelUse: false },
   profile: { anonymousUsage: true },
 };
 
 /**
- * The field's hash as a build from before its later members took it, those still at their default left out; null
- * when the field has none of them at their default (so the hash would be `fieldHash`'s)
+ * The releases a field's later members came in, oldest first, where they came in more than one (a field not named here
+ * got all of its later members at once). The race's pit stops went live in November and the 6 Dec 2026 release
+ * hashed the field with them; its length, minutes and Fuel use came after
  */
-function priorFieldHash(field: string, value: unknown): string | null {
+export const LATER_MEMBER_RELEASES: Readonly<Record<string, readonly (readonly string[])[]>> = {
+  race: [["pitStops"], ["length", "minutes", "fuelUse"]],
+};
+
+/**
+ * The field's hash as each build from before its later members took it, those still at their default left out: one
+ * per release of them, as a device's last sync may have been on any of those builds. Empty when the field has none of
+ * them at their default (each hash would be `fieldHash`'s)
+ */
+function priorFieldHashes(field: string, value: unknown): string[] {
   const later = LATER_ACCOUNT_MEMBERS[field];
   const share = accountShare(field, value);
-  if (!later || !isObj(share)) return null;
-  const out: Obj = { ...share };
-  let left = false;
-  for (const [member, def] of Object.entries(later)) {
-    if (Object.hasOwn(out, member) && stableStringify(out[member]) === stableStringify(def)) {
-      delete out[member];
-      left = true;
+  if (!later || !isObj(share)) return [];
+  const releases = LATER_MEMBER_RELEASES[field] ?? [Object.keys(later)];
+  const hashes: string[] = [];
+  // A build from before release k: the members of that release and every later one, at their default, left out
+  for (let k = 0; k < releases.length; k++) {
+    const out: Obj = { ...share };
+    let left = false;
+    for (const member of releases.slice(k).flat()) {
+      if (Object.hasOwn(out, member) && stableStringify(out[member]) === stableStringify(later[member])) {
+        delete out[member];
+        left = true;
+      }
     }
+    if (left) hashes.push(hashValue(out));
   }
-  return left ? hashValue(out) : null;
+  return hashes;
 }
 /** What a removed key hashes to in the sync base */
 const REMOVED_HASH = "-";
@@ -857,8 +876,8 @@ function combineValues(local: SaveDoc, cloud: SaveDoc, base: SyncBase | null, ou
       else if (b !== undefined && lh === b) res = c;
       else if (b !== undefined && ch === b) res = l;
       // A side that differs from the base only by later members at their default didn't change (LATER_ACCOUNT_MEMBERS)
-      else if (b !== undefined && priorFieldHash(field, l.value) === b) res = c;
-      else if (b !== undefined && priorFieldHash(field, c.value) === b) res = l;
+      else if (b !== undefined && priorFieldHashes(field, l.value).includes(b)) res = c;
+      else if (b !== undefined && priorFieldHashes(field, c.value).includes(b)) res = l;
       else res = pickSide(l.t, c.t) === "local" ? l : c;
     }
     if (res) out.settings[field] = { value: res.value, t: res.t };

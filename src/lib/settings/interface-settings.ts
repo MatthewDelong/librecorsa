@@ -4,6 +4,8 @@
  * the rest of the game's settings and what those import.
  */
 
+import type { CustomLiveryColors } from "@/types/f1";
+
 /** Where the player's settings are kept (player-settings.ts reads and writes the whole record) */
 export const SETTINGS_STORAGE_KEY = "bugesera.settings.v1";
 
@@ -70,4 +72,56 @@ export function parseInterface(v: unknown): InterfaceSettings {
     // Any well-formed code is kept: a language added later, or one a newer build has, still resolves (resolveLocale)
     language: isStr(v.language) && (v.language === "auto" || /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?$/.test(v.language)) ? v.language : d.language,
   };
+}
+
+export const DEFAULT_CUSTOM_LIVERY: CustomLiveryColors = { primary: "#00c8ff", secondary: "#12151e", accent: "#ff3355" };
+const LIVERY_HEX_RE = /^#[0-9a-fA-F]{6}$/;
+
+/** The saved custom F1 livery: each colour a #rrggbb hex (lower case), else the default's */
+export function parseCustomLivery(v: unknown): CustomLiveryColors {
+  const d = DEFAULT_CUSTOM_LIVERY;
+  if (!isObj(v)) return { ...d };
+  const hex = (raw: unknown, fb: string) => (isStr(raw) && LIVERY_HEX_RE.test(raw) ? raw.toLowerCase() : fb);
+  return {
+    primary: hex(v.primary, d.primary),
+    secondary: hex(v.secondary, d.secondary),
+    accent: hex(v.accent, d.accent),
+  };
+}
+
+function readRawSettings(): Record<string, unknown> | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isObj(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether anonymous usage stats are enabled in the saved profile (defaults to true, matching player-settings.ts) */
+export function readAnonymousUsage(): boolean {
+  const raw = readRawSettings();
+  const profile = raw && isObj(raw.profile) ? raw.profile : null;
+  return typeof profile?.anonymousUsage === "boolean" ? profile.anonymousUsage : true;
+}
+
+/** Reads the saved F1 livery choice without importing player-settings.ts and its sim/render/input graph */
+export function readStoredLivery(): { liveryId: string | null; customLivery: CustomLiveryColors } {
+  const raw = readRawSettings();
+  return { liveryId: raw && isStr(raw.liveryId) ? raw.liveryId : null, customLivery: parseCustomLivery(raw?.customLivery) };
+}
+
+/** Updates only `liveryId` in stored settings; `/play` fills any remaining fields from defaults on load */
+export function writeStoredLiveryId(liveryId: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = readRawSettings() ?? {};
+    if (raw.liveryId === liveryId) return;
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ ...raw, liveryId }));
+  } catch {
+    // Storage unavailable
+  }
 }

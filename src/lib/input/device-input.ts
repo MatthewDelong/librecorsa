@@ -21,13 +21,13 @@ import {
   type PadPedal,
   type PadPedalSource,
   type PadPedalSources,
+  type PadSteerStick,
 } from "./bindings";
 import { shapeStick } from "./stick-shape";
 import {
   isThrustmasterBridgeOnly,
   isThrustmasterWheel,
   logitechClassicModel,
-  logitechHidppModel,
 } from "./wheel-support";
 import { knownDevice, type KnownDevice, type PedalLayout } from "./wheel-devices";
 import { isDualSensePadId } from "./dualsense-protocol";
@@ -36,6 +36,50 @@ import { isGyroPadId } from "./gyro-source";
 import { dualShock4Hid } from "./webhid-dualshock4";
 import { dualSenseHid } from "./webhid-dualsense";
 import { gamepadEvents } from "./gamepad-events";
+import {
+  browserLaysOutPads,
+  browserSplitsHats,
+  connectedPads,
+  decodeHatCardinal,
+  decodeHatDirections,
+  hasHatSwitch,
+  hatAxesOf,
+  isHatRestValue,
+  isLogitechHidppPad,
+  NOT_A_WHEEL_BASE,
+  padHatDirections,
+  padUsbIds,
+  registerPadSourceEnricher,
+  registerWheelIdPredicate,
+  resetObservedHatAxesForTests,
+  setSplitHatsForTests,
+  splitHatAxisOf,
+  splitHatDirections,
+  WHEEL_ID,
+  withBrowserLayout,
+  type HatDirection,
+  type PadLike,
+} from "./menu-gamepad";
+
+export {
+  browserLaysOutPads,
+  browserSplitsHats,
+  connectedPads,
+  decodeHatCardinal,
+  decodeHatDirections,
+  hasHatSwitch,
+  hatAxesOf,
+  isHatRestValue,
+  isLogitechHidppPad,
+  padHatDirections,
+  padUsbIds,
+  resetObservedHatAxesForTests,
+  setSplitHatsForTests,
+  splitHatAxisOf,
+  withBrowserLayout,
+  type HatDirection,
+  type PadLike,
+};
 
 export type InputDevice = "keyboard" | "controller" | "wheel";
 export type WheelType = "direct_drive" | "belt_gear";
@@ -57,7 +101,6 @@ export interface PedalBinding {
   full: number;
 }
 
-export type HatDirection = "up" | "down" | "left" | "right";
 export const HAT_DIRECTIONS: readonly HatDirection[] = ["up", "down", "left", "right"];
 export const HAT_ARROW: Readonly<Record<HatDirection, string>> = { up: "↑", down: "↓", left: "←", right: "→" };
 
@@ -124,6 +167,11 @@ export interface WheelSettings {
    * (DocumentedPedalBinder); 1 = pressed, the clutch open
    */
   clutch: PedalBinding | null;
+  /**
+   * An analogue handbrake (a USB handbrake, or any lever or pedal on an axis) the player calibrated; 1 = pulled. Read with
+   * any input device, and left out of the unplugged-wheel pause: a handbrake that goes missing reads let go
+   */
+  handbrake: PedalBinding | null;
   /** Brake response curve: 1 linear, > 1 finer control at light pressure */
   brakeGamma: number;
   /** Steering dead zone around centre (fraction of half the rotation) */
@@ -203,10 +251,28 @@ export const CAR_WHEEL_LOCKS_DEG: Readonly<Record<string, number>> = {
   "amg-gt3": 540,
   // 283° each way [spec car.ini STEER_LOCK]
   "bmw-m6-gt3": 566,
+  // 450° each way [spec car.ini STEER_LOCK]
+  "mx5-gt4": 900,
+  // 240° of rim lock each way [spec car.ini STEER_LOCK]
+  "aston-vantage-gte": 480,
+  // 240° each way [spec car.ini STEER_LOCK]
+  "porsche-911-rsr": 480,
+  // 240° each way [spec car.ini STEER_LOCK]
+  "ferrari-488-gte": 480,
+  // 320° each way [spec car.ini STEER_LOCK]
+  "nissan-gtr-gt1": 640,
   liana: 1080,
   "mtr-496r": 480,
   // 270° each way [spec car.ini STEER_LOCK]
   "zonda-c12r": 540,
+  // 180° each way [spec car.ini STEER_LOCK]
+  "ligier-jsp4": 360,
+  // 180° each way [spec car.ini STEER_LOCK]
+  "audi-r8-hit": 360,
+  // 180° each way [spec car.ini STEER_LOCK]
+  "oreca-07": 360,
+  // 180° each way [spec car.ini STEER_LOCK]
+  "vanwall-680": 360,
   // 195° each way (390° lock-to-lock, prototype-authentic 360-420° range matching 10.5:1 rack × 18.5° road wheel)
   "lc-lmdh": 390,
   // Twice each car's STEER_LOCK [spec car.ini]
@@ -217,8 +283,12 @@ export const CAR_WHEEL_LOCKS_DEG: Readonly<Record<string, number>> = {
   "chaparral-2d": 720,
   "chaparral-2d-67": 720,
   "porsche-934-rsr": 1080,
+  // 230° each way [spec car.ini STEER_LOCK]
+  "copa-montana": 460,
   // 225° of rim lock each way [spec car.ini STEER_LOCK]
   "f1-2007": 450,
+  // 100° of rim lock each way [spec car.ini STEER_LOCK]
+  cat04: 200,
   // 70° of rim lock each way on a kart's direct steering [spec car.ini STEER_LOCK]
   ka100: 140,
 };
@@ -310,6 +380,7 @@ export const DEFAULT_WHEEL_SETTINGS: WheelSettings = {
   throttle: null,
   brake: null,
   clutch: null,
+  handbrake: null,
   // Pedal^2.4, the brake curve of Assetto Corsa's stock wheel profile: 45 % of the braking at 72 % of the travel, so the
   // lock-up point sits deep in the pedal (load-cell pedals, which measure force, may want 1.0)
   brakeGamma: 2.4,
@@ -350,6 +421,8 @@ export interface PadPedalTuning {
   pedalSources: PadPedalSources;
   /** Stick travel ignored around centre for a pedal on a stick axis (0..0.3), so a resting stick is no throttle */
   stickPedalDeadzone: number;
+  /** The stick that steers a standard-mapping controller (#342); absent: the left */
+  steerStick?: PadSteerStick;
 }
 
 /** A pedal on a stick: travel past 1 − this reads as a full pedal, so a push a little off straight up still reaches 100 % */
@@ -363,16 +436,6 @@ export interface DeviceInputSettings {
   padTuning?: PadPedalTuning;
 }
 
-/** Minimal Gamepad shape (the real Gamepad satisfies it; tests pass plain objects) */
-export interface PadLike {
-  id: string;
-  index: number;
-  mapping: string;
-  connected?: boolean;
-  axes: readonly number[];
-  buttons: readonly { value: number; pressed: boolean }[];
-}
-
 export interface DeviceFrame {
   throttle: number;
   brake: number;
@@ -380,7 +443,12 @@ export interface DeviceFrame {
   clutch: number;
   /** True when a calibrated wheel clutch pedal is bound AND its Gamepad device is currently connected */
   wheelClutchConnected?: boolean;
-  /** Steering straight to the rack (wheel), −1..1, + = right */
+  /** Handbrake 0..1 (1 = pulled): its calibrated axis, or 1 with its controller or wheel button held; 0 when nothing is bound */
+  handbrake: number;
+  /**
+   * Steering straight to the rack, −1..1, + = right: a wheel's, or the phone's tilt while a controller drives with
+   * Phone tilt on (padSteer is then unset: the stick doesn't steer)
+   */
   analogSteer?: number;
   /** Raw controller stick for the physics' steering assist */
   padSteer?: number;
@@ -401,255 +469,47 @@ export interface DeviceFrame {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-/**
- * Connected Gamepad API devices. Two identical devices (two of the same pedal set or button box) report the same
- * Gamepad.id, and bindings and calibration are keyed by id: the second and later ones get " #2", " #3" … appended
- * (in slot order), so each can be bound on its own. A lone device keeps its plain id, as saved bindings expect.
- */
-export function connectedPads(): PadLike[] {
-  if (typeof navigator === "undefined" || typeof navigator.getGamepads !== "function") return [];
-  const polled: PadLike[] = navigator.getGamepads().filter((p): p is Gamepad => Boolean(p && p.connected !== false));
-  // Controller input events (gamepad-events.ts): each pad's axes and buttons from the newer of the poll and the last
-  // event; with the setting off this is the poll itself
-  const pads: PadLike[] = gamepadEvents.attached ? polled.map((p) => gamepadEvents.freshest(p)) : polled;
+// Attach gamepad raw input events and WebHID Bluetooth DualSense / DualShock 4 stand-ins to the shared
+// menu-gamepad poller once /play loads device-input.ts.
+registerPadSourceEnricher((polled) => {
   // A DualSense or DualShock 4 on Bluetooth that a WebHID driver opened sends its full report, which the Gamepad API
   // may no longer read: the pad parsed from the HID reports takes its place, under the browser's id for it
-  const standIns: [PadLike | null, (id: string) => boolean][] = [
-    [dualSenseHid.bluetoothPad(), isDualSensePadId],
-    [dualShock4Hid.bluetoothPad(), isDualShock4PadId],
-  ];
-  for (const [hidPad, isIt] of standIns) {
-    if (!hidPad) continue;
-    const i = pads.findIndex((p) => isIt(p.id));
-    const native = i >= 0 ? pads[i] : undefined;
-    const stand = native ? { ...hidPad, id: native.id, index: native.index } : { ...hidPad, index: pads.length };
-    if (i >= 0) pads[i] = stand;
-    else pads.push(stand);
+  const dualSense = dualSenseHid.bluetoothPad();
+  const dualShock = dualShock4Hid.bluetoothPad();
+  if (polled.length === 0 && !dualSense && !dualShock) return polled;
+  const pads: PadLike[] = gamepadEvents.attached ? [] : polled;
+  if (gamepadEvents.attached) {
+    for (const p of polled) {
+      // Controller input events (gamepad-events.ts): each pad's axes and buttons from the newer of the poll and the last
+      // event; with the setting off this is the poll itself
+      pads.push(gamepadEvents.freshest(p));
+    }
   }
-  const laysOut = browserLaysOutPads();
-  const seen = new Map<string, number>();
-  return pads.map((pad) => {
-    const p = laysOut ? withBrowserLayout(pad, true) : pad;
-    const n = (seen.get(p.id) ?? 0) + 1;
-    seen.set(p.id, n);
-    if (n === 1) return p;
-    return copyPad(p, { id: `${p.id} #${n}` });
-  });
-}
+  placeHidStandIn(pads, dualSense, isDualSensePadId);
+  placeHidStandIn(pads, dualShock, isDualShock4PadId);
+  return pads;
+});
 
-/** A copy of a pad with its id or mapping changed (the browser's Gamepad is read-only); its rumble motors come along */
-function copyPad(p: PadLike, change: Partial<Pick<PadLike, "id" | "mapping">>): PadLike {
-  return {
-    id: p.id,
-    index: p.index,
-    mapping: p.mapping,
-    connected: p.connected,
-    timestamp: (p as { timestamp?: number }).timestamp,
-    axes: p.axes,
-    buttons: p.buttons,
-    vibrationActuator: (p as { vibrationActuator?: unknown }).vibrationActuator,
-    ...change,
-  } as PadLike;
-}
-
-/**
- * True where the browser puts every controller's buttons and sticks where a standard pad has them, the ones it reports
- * without the standard mapping too. Chrome on Android (and the browsers built on it) knows a few controllers by name or
- * USB ids; any other (a handheld's built-in controller like the AYN Odin's, a pad in Xbox 360 mode) it reads through
- * Android's button codes and lays out the same way (A B X Y, the bumpers, the triggers as buttons 6 and 7, Back and
- * Start, the stick clicks, the D-pad as 12 to 15, the sticks on axes 0 to 3), but leaves its mapping empty. Read as it
- * came, such a pad was taken for a wheel: no button page, no rebinding, and first-run setup picked the wheel
- */
-export function browserLaysOutPads(userAgent?: string): boolean {
-  const ua = userAgent ?? (typeof navigator === "undefined" ? undefined : navigator.userAgent);
-  return typeof ua === "string" && /Android/.test(ua);
-}
-
-/** Buttons the browser gives a pad it lays out: the standard pad's 16, a 17th when it has a Home button */
-const LAID_OUT_BUTTONS = 16;
-
-/**
- * A pad as the game reads it: where the browser lays every controller out ({@link browserLaysOutPads}), one without the
- * standard mapping is a standard pad, unless it names itself a wheel, pedals, a shifter or a handbrake (sim gear stays
- * as the browser reports it). Any other pad comes back as it is
- */
-export function withBrowserLayout(pad: PadLike, laysOut = browserLaysOutPads()): PadLike {
-  if (!laysOut || pad.mapping === "standard" || pad.buttons.length < LAID_OUT_BUTTONS) return pad;
-  if (isWheelId(pad.id) || NOT_A_WHEEL_BASE.test(pad.id)) return pad;
-  return copyPad(pad, { mapping: "standard" });
+/** A WebHID-driven pad takes the slot the browser reports it in, or one of its own when the browser has none */
+function placeHidStandIn(pads: PadLike[], hidPad: PadLike | null, isIt: (id: string) => boolean): void {
+  if (!hidPad) return;
+  const i = pads.findIndex((p) => isIt(p.id));
+  const native = i >= 0 ? pads[i] : undefined;
+  const stand = native ? { ...hidPad, id: native.id, index: native.index } : { ...hidPad, index: pads.length };
+  if (i >= 0) pads[i] = stand;
+  else pads.push(stand);
 }
 
 export function findPad(pads: readonly PadLike[], padId: string): PadLike | undefined {
-  return pads.find((p) => p.id === padId);
-}
-
-const WHEEL_ID = /wheel|pxn|v99|fanatec|moza|simucube|simagic|thrustmaster|logitech g(2|9)|g29|g920|g923|g pro|t300|t150|t248|tmx|csl|podium|clubsport|asetek|cammus|accuforce|vrs/i;
-
-/** USB ids in a Gamepad.id: Chrome appends "(… Vendor: 046d Product: c29a)", Firefox starts with "046d-c29a-" */
-function padUsbIds(id: string): { vendorId: number; productId: number } | null {
-  const m = /vendor:\s*([0-9a-f]{4})\b.*?product:\s*([0-9a-f]{4})\b/i.exec(id) ?? /^([0-9a-f]{4})-([0-9a-f]{4})-/i.exec(id);
-  return m ? { vendorId: parseInt(m[1] as string, 16), productId: parseInt(m[2] as string, 16) } : null;
+  // A plain loop: this is called a handful of times a frame, and `find` builds a closure each time
+  for (const p of pads) if (p.id === padId) return p;
+  return undefined;
 }
 
 /** One of the gear-driven Logitech wheels in LOGITECH_CLASSIC_WHEELS (wheel-support.ts), by its USB ids */
 function isLogitechClassicPad(id: string): boolean {
   const ids = padUsbIds(id);
   return ids !== null && logitechClassicModel(ids.vendorId, ids.productId) !== null;
-}
-
-/** One of the HID++ Logitech wheels in LOGITECH_HIDPP_WHEELS (G920, G923 for Xbox), by its USB ids */
-export function isLogitechHidppPad(id: string): boolean {
-  const ids = padUsbIds(id);
-  return ids !== null && logitechHidppModel(ids.vendorId, ids.productId) !== null;
-}
-
-/**
- * 8-way POV hat-switch decoding for Chrome / Edge non-standard HID wheels (Logitech G920, G29, G27, Thrustmaster…).
- * Chromium normalizes a HID Hat Switch (Usage 0x39, logical 0..7, null 8 or 15) onto `2*k/7 - 1` (`-1..+1`) for the
- * 8 compass positions (0=N, 1=NE, 2=E, 3=SE, 4=S, 5=SW, 6=W, 7=NW) and outside `[-1, 1]` (`+1.2857` or `+3.2857`)
- * when centred/released.
- */
-const HAT_DIRECTIONS_BY_STEP: readonly (readonly HatDirection[])[] = [
-  ["up"],
-  ["up", "right"],
-  ["right"],
-  ["down", "right"],
-  ["down"],
-  ["down", "left"],
-  ["left"],
-  ["up", "left"],
-];
-
-/** True when a raw Gamepad axis value is outside `[-1.1, 1.1]` — the released/null sentinel of a Chromium POV hat switch */
-export function isHatRestValue(v: number | undefined): boolean {
-  return typeof v === "number" && Number.isFinite(v) && Math.abs(v) > 1.1;
-}
-
-/** Active cardinal directions (0, 1, or 2 for diagonals) for a POV hat-switch axis value */
-export function decodeHatDirections(v: number | undefined): readonly HatDirection[] {
-  if (typeof v !== "number" || !Number.isFinite(v) || Math.abs(v) > 1.05) return [];
-  const pos = (v + 1) * 3.5;
-  const step = Math.round(pos);
-  // Chromium puts an 8-way hat exactly on the grid: a value between its steps is another kind of hat (4-way, in degrees),
-  // which binds by its own positions instead (AxisPressBinding), never as the nearest 8-way direction
-  if (step < 0 || step > 7 || Math.abs(pos - step) > 0.1) return [];
-  return HAT_DIRECTIONS_BY_STEP[step] ?? [];
-}
-
-/** Single cardinal direction for clean button capture (ignores diagonals so one press binds one direction) */
-export function decodeHatCardinal(v: number | undefined): HatDirection | null {
-  const dirs = decodeHatDirections(v);
-  return dirs.length === 1 ? dirs[0] : null;
-}
-
-/** Hat-switch axes observed resting outside `[-1.1, 1.1]` per `pad.id`, remembered while a direction is held */
-const observedHatAxes = new Map<string, Set<number>>();
-
-/** Clears remembered hat-switch axes (for unit tests) */
-export function resetObservedHatAxesForTests(): void {
-  observedHatAxes.clear();
-  splitHats.clear();
-}
-
-/**
- * Returns the POV hat-switch axis indices on a non-standard pad: any axis currently at a hat rest sentinel (`|v| > 1.1`)
- * or previously observed at one on this device. Standard-mapping controllers expose D-pad as buttons 12..15 instead.
- */
-export function hatAxesOf(pad: Pick<PadLike, "id" | "mapping" | "axes">): number[] {
-  if (pad.mapping === "standard") return [];
-  let known = observedHatAxes.get(pad.id);
-  for (let i = 0; i < pad.axes.length; i++) {
-    if (isHatRestValue(pad.axes[i])) {
-      if (!known) {
-        known = new Set<number>();
-        observedHatAxes.set(pad.id, known);
-      }
-      known.add(i);
-    }
-  }
-  return known ? [...known].filter((i) => i < pad.axes.length) : [];
-}
-
-/**
- * True where the browser reads a hat switch as two axes: Chrome and Firefox on Linux and ChromeOS, which take a wheel's
- * axes from the kernel (ABS_HAT0X and ABS_HAT0Y, each −1, 0 or +1, resting at 0). They sort after the other axes, so
- * they are the last two
- */
-export function browserSplitsHats(userAgent = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
-  return /Linux|CrOS/.test(userAgent) && !/Android/.test(userAgent);
-}
-
-/** What was seen on a pad's last two axes: both at rest (0) together, and any value other than −1, 0 or +1 */
-const splitHats = new Map<string, { axes: number; rested: boolean; ruledOut: boolean }>();
-/** browserSplitsHats() as the tests set it (null: from the user agent) */
-let splitHatsForTests: boolean | null = null;
-
-/** Makes splitHatAxisOf act as on Linux (true), Windows / macOS (false) or as the user agent says (null), for tests */
-export function setSplitHatsForTests(splits: boolean | null): void {
-  splitHatsForTests = splits;
-  splitHats.clear();
-}
-const SPLIT_HAT_EPS = 0.01;
-const splitHatStep = (v: number | undefined): -1 | 0 | 1 | null =>
-  typeof v !== "number" || !Number.isFinite(v)
-    ? null
-    : Math.abs(v) < SPLIT_HAT_EPS
-      ? 0
-      : Math.abs(v - 1) < SPLIT_HAT_EPS
-        ? 1
-        : Math.abs(v + 1) < SPLIT_HAT_EPS
-          ? -1
-          : null;
-
-/**
- * The X axis of a hat the browser reads as two axes (browserSplitsHats), or undefined: the last two axes of a
- * non-standard pad, once both were seen at 0 together and as long as neither has read anything but −1, 0 or +1 (a pedal
- * or a stick passes through other values)
- */
-export function splitHatAxisOf(
-  pad: Pick<PadLike, "id" | "mapping" | "axes">,
-  splits = splitHatsForTests ?? browserSplitsHats()
-): number | undefined {
-  if (!splits || pad.mapping === "standard" || pad.axes.length < 3) return undefined;
-  const x = pad.axes.length - 2;
-  let seen = splitHats.get(pad.id);
-  if (!seen || seen.axes !== pad.axes.length) {
-    seen = { axes: pad.axes.length, rested: false, ruledOut: false };
-    splitHats.set(pad.id, seen);
-  }
-  const sx = splitHatStep(pad.axes[x]);
-  const sy = splitHatStep(pad.axes[x + 1]);
-  if (sx === null || sy === null) seen.ruledOut = true;
-  else if (sx === 0 && sy === 0) seen.rested = true;
-  return seen.rested && !seen.ruledOut ? x : undefined;
-}
-
-/** Directions held on a two-axis hat with its X at `axis` (Y negative is up, as the kernel reports it) */
-function splitHatDirections(axes: readonly number[], axis: number): HatDirection[] {
-  const sx = splitHatStep(axes[axis]);
-  const sy = splitHatStep(axes[axis + 1]);
-  const out: HatDirection[] = [];
-  if (sy === -1) out.push("up");
-  if (sy === 1) out.push("down");
-  if (sx === -1) out.push("left");
-  if (sx === 1) out.push("right");
-  return out;
-}
-
-/** True when a non-standard pad has a D-pad hat switch the browser shows, on one axis or two */
-export function hasHatSwitch(pad: Pick<PadLike, "id" | "mapping" | "axes">): boolean {
-  return hatAxesOf(pad).length > 0 || splitHatAxisOf(pad) !== undefined;
-}
-
-/** Active POV hat-switch directions across all detected hat axes on a non-standard pad */
-export function padHatDirections(pad: Pick<PadLike, "id" | "mapping" | "axes">): Set<HatDirection> {
-  const out = new Set<HatDirection>();
-  for (const axis of hatAxesOf(pad)) {
-    for (const dir of decodeHatDirections(pad.axes[axis])) out.add(dir);
-  }
-  const split = splitHatAxisOf(pad);
-  if (split !== undefined) for (const dir of splitHatDirections(pad.axes, split)) out.add(dir);
-  return out;
 }
 
 /** One of the known Thrustmaster belt / gear wheels (wheel-support.ts), by its USB ids (e.g. Windows "B67F" for TMX) */
@@ -683,6 +543,8 @@ export const isWheelId = (id: string) => {
   if (known) return known.kind !== "flight";
   return WHEEL_ID.test(id) || isLogitechClassicPad(id) || isLogitechHidppPad(id) || isThrustmasterWheelPad(id);
 };
+
+registerWheelIdPredicate(isWheelId);
 
 /** Sim wheels rarely report the standard mapping; names (or a listed Logitech's USB ids) give the rest away */
 export function isLikelyWheel(pad: Pick<PadLike, "id" | "mapping">): boolean {
@@ -802,8 +664,15 @@ export function padTriggerDown(b: { pressed: boolean; value: number } | undefine
   return wasDown ? b.value > PAD_TRIGGER_RELEASE : b.value >= PAD_TRIGGER_PRESS - 1e-6;
 }
 
-/** A calibrated clutch pedal 0..1 (1 = pressed), 0 without one or with its device gone */
-function wheelClutch(pads: readonly PadLike[], b: PedalBinding | null): number {
+/** A wheel's throttle or brake: its calibrated pedal, or the base's own button where none is bound */
+function wheelPedal(pads: readonly PadLike[], wheelPad: PadLike, b: PedalBinding | null, gamma: number, fallbackButton: number): number {
+  if (!b) return wheelPad.buttons[fallbackButton]?.value ?? 0;
+  const p = findPad(pads, b.padId);
+  return p ? pedalValue(p.axes[b.axis] ?? b.idle, b, gamma) : 0;
+}
+
+/** A calibrated clutch pedal or handbrake 0..1 (1 = pressed), 0 without one or with its device gone */
+function axisPedal(pads: readonly PadLike[], b: PedalBinding | null): number {
   if (!b) return 0;
   const p = findPad(pads, b.padId);
   return p ? pedalValue(p.axes[b.axis] ?? b.idle, b, 1) : 0;
@@ -827,29 +696,54 @@ export class DeviceInputReader {
   private wheelPresent = false;
   /** RT / LT read as buttons that were down last frame (by button index), for their press / release hysteresis */
   private triggersDown = new Set<number>();
+  /**
+   * `read` runs every frame and used to build three sets and two closures each time. Two sets of each are filled in
+   * turn instead: a frame clears and fills one while the frame before it keeps the other, which is what the edges are
+   * measured against and what was handed out last time. The presses are one set, cleared each frame (the drive clears
+   * it itself when the headset took the press, and nothing keeps it past the frame)
+   */
+  private readonly heldSets: [Set<PadAction>, Set<PadAction>] = [new Set(), new Set()];
+  private readonly triggerSets: [Set<number>, Set<number>] = [new Set(), new Set()];
+  private readonly pressedSet = new Set<PadAction>();
+  private turn = 0;
+
+  /**
+   * A standard controller's button as an action; RT / LT (bound with stick pedals) through {@link padTriggerDown},
+   * noting in `triggersDown` which were down this frame
+   */
+  private padButtonDown(pad: PadLike, button: number, triggersDown: Set<number>): boolean {
+    if (button !== PAD_THROTTLE_BUTTON && button !== PAD_BRAKE_BUTTON) return buttonDown(pad, button);
+    const down = padTriggerDown(pad.buttons[button], this.triggersDown.has(button));
+    if (down) triggersDown.add(button);
+    return down;
+  }
 
   /**
    * `gyroSteer` gives the gyro steering (−1..1) of the DualSense or DualShock 4 with that Gamepad API id, streaming
    * over WebHID, when it is on: it is asked only for the pad that steers, so a pad lying on the desk never steers for
-   * an Xbox pad or for the other kind of Sony pad
+   * an Xbox pad or for the other kind of Sony pad.
+   *
+   * `phoneTilt` gives the steering (−1..1) of the phone's own tilt (phone-tilt.ts) when Phone tilt is on: a controller
+   * with the standard layout then steers with it straight to the rack, as touch tilt does, and its stick steers nothing
+   * (a thumb resting on it would fight the tilt). Undefined (no reading yet: no sensor, no motion access) leaves the
+   * stick steering. The pedals and buttons are the controller's either way.
    */
   read(
     pads: readonly PadLike[],
     settings: DeviceInputSettings,
     dtSeconds: number,
     vehicle?: string,
-    gyroSteer?: (padId: string) => number | undefined
+    gyroSteer?: (padId: string) => number | undefined,
+    phoneTilt?: () => number | undefined
   ): DeviceFrame {
-    const held = new Set<PadAction>();
-    const triggersDown = new Set<number>();
-    // A standard controller's button as an action; RT / LT (bound with stick pedals) through padTriggerDown
-    const padButtonDown = (pad: PadLike, button: number) => {
-      if (button !== PAD_THROTTLE_BUTTON && button !== PAD_BRAKE_BUTTON) return buttonDown(pad, button);
-      const down = padTriggerDown(pad.buttons[button], this.triggersDown.has(button));
-      if (down) triggersDown.add(button);
-      return down;
-    };
-    const frame: DeviceFrame = { throttle: 0, brake: 0, clutch: 0, boostHeld: false, pressed: new Set(), source: null };
+    const held = this.heldSets[this.turn];
+    const triggersDown = this.triggerSets[this.turn];
+    this.turn ^= 1;
+    held.clear();
+    triggersDown.clear();
+    const pressed = this.pressedSet;
+    pressed.clear();
+    const frame: DeviceFrame = { throttle: 0, brake: 0, clutch: 0, handbrake: 0, boostHeld: false, pressed, source: null };
     const wheel = settings.wheel;
     const wheelPad = wheel.steer ? findPad(pads, wheel.steer.padId) : undefined;
     // Pedals on their own USB device count too: losing the brake pedal silently is worse than losing the wheel
@@ -883,16 +777,9 @@ export class DeviceInputReader {
       }
       frame.analogSteer = this.smoothedSteer;
 
-      const pedal = (b: PedalBinding | null, gamma: number, fallbackButton: number) => {
-        if (b) {
-          const p = findPad(pads, b.padId);
-          return p ? pedalValue(p.axes[b.axis] ?? b.idle, b, gamma) : 0;
-        }
-        return wheelPad.buttons[fallbackButton]?.value ?? 0;
-      };
-      frame.throttle = pedal(wheel.throttle, 1, PAD_THROTTLE_BUTTON);
-      frame.brake = pedal(wheel.brake, wheel.brakeGamma, PAD_BRAKE_BUTTON);
-      frame.clutch = wheelClutch(pads, wheel.clutch);
+      frame.throttle = wheelPedal(pads, wheelPad, wheel.throttle, 1, PAD_THROTTLE_BUTTON);
+      frame.brake = wheelPedal(pads, wheelPad, wheel.brake, wheel.brakeGamma, PAD_BRAKE_BUTTON);
+      frame.clutch = axisPedal(pads, wheel.clutch);
       frame.wheelClutchConnected = Boolean(wheel.clutch && findPad(pads, wheel.clutch.padId));
 
       for (const { id } of PAD_ACTIONS) {
@@ -900,15 +787,26 @@ export class DeviceInputReader {
         if (b && buttonBindingDown(findPad(pads, b.padId), b)) held.add(id);
       }
     } else {
-      const controller = pads.find((p) => p.mapping === "standard");
+      let controller: PadLike | undefined;
+      for (const p of pads) {
+        if (p.mapping === "standard") {
+          controller = p;
+          break;
+        }
+      }
       const pad = controller ?? pads[0];
       if (pad) {
         const rawStickX = pad.axes[0] || 0;
         if (pad.mapping === "standard") {
           frame.source = "controller";
-          frame.padSteer = rawStickX;
-          const gyro = gyroSteer && isGyroPadId(pad.id) ? gyroSteer(pad.id) : undefined;
-          if (gyro !== undefined) frame.gyroSteer = gyro;
+          const tilt = phoneTilt?.();
+          if (tilt !== undefined) frame.analogSteer = tilt;
+          else {
+            // The stick the player steers with (#342): the left by default, the right when chosen
+            frame.padSteer = settings.padTuning?.steerStick === "right" ? pad.axes[2] || 0 : rawStickX;
+            const gyro = gyroSteer && isGyroPadId(pad.id) ? gyroSteer(pad.id) : undefined;
+            if (gyro !== undefined) frame.gyroSteer = gyro;
+          }
           const pedals = padPedals(pad, settings.padTuning);
           frame.throttle = pedals.throttle;
           frame.brake = pedals.brake;
@@ -929,7 +827,7 @@ export class DeviceInputReader {
             wheel.brake && bPad
               ? pedalValue(bPad.axes[wheel.brake.axis] ?? wheel.brake.idle, wheel.brake, wheel.brakeGamma)
               : (pad.buttons[PAD_BRAKE_BUTTON]?.value ?? 0);
-          frame.clutch = wheelClutch(pads, wheel.clutch);
+          frame.clutch = axisPedal(pads, wheel.clutch);
           frame.wheelClutchConnected = Boolean(wheel.clutch && findPad(pads, wheel.clutch.padId));
         }
         // A wheel not set up yet shifts on bumpers and leaves MFD / TC dials unbound so wheel paddles never adjust TC
@@ -937,7 +835,7 @@ export class DeviceInputReader {
         const map = likelyWheel ? WHEEL_FALLBACK_BUTTONS : settings.padButtons;
         for (const { id } of PAD_ACTIONS) {
           const button = map[id];
-          if (button !== null && (pad.mapping === "standard" ? padButtonDown(pad, button) : buttonDown(pad, button))) held.add(id);
+          if (button !== null && (pad.mapping === "standard" ? this.padButtonDown(pad, button, triggersDown) : buttonDown(pad, button))) held.add(id);
         }
         // The flying-lap restart has no fallback button: such a wheel honours the button bound to it, on the wheel's
         // own bindings or the controller's
@@ -946,7 +844,7 @@ export class DeviceInputReader {
           const asPad = settings.padButtons.flyingLap;
           const down = own
             ? buttonBindingDown(findPad(pads, own.padId), own)
-            : asPad !== null && (pad.mapping === "standard" ? padButtonDown(pad, asPad) : buttonDown(pad, asPad));
+            : asPad !== null && (pad.mapping === "standard" ? this.padButtonDown(pad, asPad, triggersDown) : buttonDown(pad, asPad));
           if (down) held.add("flyingLap");
         }
         source = `${frame.source}:${pad.id}`;
@@ -965,6 +863,7 @@ export class DeviceInputReader {
     this.triggersDown = triggersDown;
     frame.held = held;
     frame.boostHeld = held.has("boost");
+    frame.handbrake = held.has("handbrake") ? 1 : axisPedal(pads, wheel.handbrake);
     return frame;
   }
 }
@@ -974,7 +873,7 @@ const BELT_GEAR_ID = /pxn|v99|g25|g27|g29|g920|g923|t150|t248|t300|t500|tmx|csl 
 /** Logitech devices, by name or by the vendor id Chrome puts in Gamepad.id ("Vendor: 046d") */
 const LOGITECH_ID = /logitech|\b046d\b/i;
 /** Pedal sets, shifters and handbrakes share the wheel brands' names but never steer */
-const NOT_A_WHEEL_BASE = /pedal|srp|sr-p|handbrake|shifter|hgp|sequential/i;
+/** Sim gear that is not a wheel base (pedals, shifters, handbrakes) — uses NOT_A_WHEEL_BASE from menu-gamepad.ts */
 /**
  * A wheel base that names itself a wheel, even with its pedals in the name: a base sold with pedals plugged into it
  * shows as one device ("R3 Racing Wheel and Pedals", the MOZA R3 bundle, #206). A listed id settles it either way: a
@@ -1119,11 +1018,11 @@ export class DocumentedPedalBinder {
   /** One look at the pads: the pedals to bind now, or null */
   step(
     pads: readonly PadLike[],
-    wheel: Pick<WheelSettings, "steer" | PedalTarget>,
+    wheel: Pick<WheelSettings, "steer" | PedalTarget | "handbrake">,
     axesByUsage: boolean,
   ): Partial<Pick<WheelSettings, PedalTarget>> | null {
     if (!wheel.steer) return null;
-    const taken = [wheel.steer, wheel.throttle, wheel.brake, wheel.clutch].filter((b) => b !== null);
+    const taken = [wheel.steer, wheel.throttle, wheel.brake, wheel.clutch, wheel.handbrake].filter((b) => b !== null);
     let patch: Partial<Pick<WheelSettings, PedalTarget>> | null = null;
     for (const pad of pads) {
       const layout = documentedPedalAxes(pad, axesByUsage);
