@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { Badge } from "@/components/ui/Badge";
 import { Button, type ButtonSize, type ButtonVariant } from "@/components/ui/Button";
 import { LiveRegion } from "@/components/ui/LiveRegion";
 import { Icon, type IconName } from "@/components/ui/icons";
@@ -143,12 +144,12 @@ export function SupporterBadgeSection() {
 }
 
 /**
- * The code to put in the Buy Me a Coffee message, so the Supporter badge finds this player's names. Asked for on a
- * press (each code is a row on the server), with the driver key this browser posts laps with, made here if it has none
- * yet: the badge then shows on the names this browser claims, and on every name of an account it joins.
+ * The code to put in the Buy Me a Coffee message, so the Supporter badge finds this player's names. Loaded
+ * automatically on the support page (with the driver key this browser posts laps with, made here if it has none yet)
+ * so donors don't miss their code before clicking Buy Me a Coffee.
  */
 export function SupporterCodeBox({ className }: { className?: string }) {
-  const [state, setState] = useState<"idle" | "loading" | "failed" | SupporterCode>("idle");
+  const [state, setState] = useState<"loading" | "failed" | SupporterCode>("loading");
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const ask = () => {
@@ -162,7 +163,24 @@ export function SupporterCodeBox({ className }: { className?: string }) {
     }
     void fetchSupporterCode(key).then((c) => setState(c ?? "failed"));
   };
+  useEffect(() => {
+    let live = true;
+    let key: string;
+    try {
+      key = getOrCreateDriverKey();
+    } catch {
+      setState("failed");
+      return;
+    }
+    void fetchSupporterCode(key).then((c) => {
+      if (live) setState(c ?? "failed");
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
   const copy = (code: string) => {
+    countSupportPress("code-panel", "copy");
     void navigator.clipboard?.writeText(code).then(
       () => {
         setCopied(true);
@@ -192,16 +210,22 @@ export function SupporterCodeBox({ className }: { className?: string }) {
   };
   return (
     <div className={cx("flex flex-col gap-3", className)}>
+      <div className="flex flex-wrap items-center gap-2.5 self-start rounded-lc-nub border border-lc-line bg-lc-well/60 px-3 py-2">
+        <span className="lc-body text-[14px] font-semibold text-lc-chalk">Your driver name</span>
+        <Badge tone={{ color: "green" }} variant="soft" size="sm" icon="support">
+          Supporter
+        </Badge>
+      </div>
       <p className="lc-body m-0 text-[17px] leading-relaxed text-lc-fog">
-        Supporters get a small badge beside their name on leaderboards and driver profiles. Everything else stays
-        identical: all cars, circuits, and online races are free for everyone. Include your code in your Buy Me a Coffee
-        message from the browser you drive in to link the badge.
+        Supporters get this badge beside their name on leaderboards and driver profiles. Everything else stays
+        identical: all cars, circuits, and online races are free for everyone. Paste your code below into your Buy Me a
+        Coffee message from the browser you drive in to link the badge automatically.
       </p>
       {done ? (
         <div className="flex flex-wrap items-center gap-3">
-          <code className="rounded-lc-nub bg-lc-well px-3 py-2 font-mono text-[18px] tracking-wider text-lc-chalk">{done.code}</code>
+          <code className="rounded-lc-nub bg-lc-well px-3 py-2 font-mono text-[18px] tracking-wider text-lc-chalk select-all">{done.code}</code>
           <Button size="md" variant="secondary" icon={<Icon name={copied ? "check" : "copy"} />} onClick={() => copy(done.code)}>
-            {copied ? "Copied" : "Copy"}
+            {copied ? "Copied" : "Copy code"}
           </Button>
           <LiveRegion as="span" politeness="polite" visuallyHidden>
             {copied ? "Copied" : ""}
@@ -218,18 +242,54 @@ export function SupporterCodeBox({ className }: { className?: string }) {
           </span>
           <Toggle checked={done.credit} onChange={credit} hideState aria-labelledby="supporter-credit" />
         </div>
-      ) : (
+      ) : state === "failed" ? (
         <div className="flex flex-wrap items-center gap-3">
-          <Button size="md" variant="secondary" onClick={ask} disabled={state === "loading"}>
-            {state === "loading" ? "Loading code…" : "Show my code"}
+          <Button size="md" variant="secondary" onClick={ask}>
+            Retry loading code
           </Button>
-          <LiveRegion as="span" politeness="assertive" visuallyHidden={state !== "failed"} className={state === "failed" ? "lc-hint" : undefined}>
-            {state === "failed" ? "Couldn’t load a code right now. Try again shortly." : ""}
+          <LiveRegion as="span" politeness="assertive" className="lc-hint">
+            Couldn’t load a code right now. Try again shortly.
           </LiveRegion>
         </div>
+      ) : (
+        <span className="lc-hint">Loading your code…</span>
       )}
       <p className="lc-hint m-0">Forgot to include your code? Email me your driver name and I’ll add the badge manually.</p>
     </div>
+  );
+}
+
+/**
+ * Collapses the modder donation directory on the web /support page so it stays accessible without competing with
+ * LibreCorsa's primary support CTA. Opens automatically if the visitor followed a #modders hash link, and renders
+ * open in store builds where LibreCorsa's own payment buttons are hidden.
+ */
+export function ModdersDisclosure({ count, children }: { count: number; children: React.ReactNode }) {
+  const store = useStoreBuild();
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    const sync = () => {
+      if (window.location.hash === "#modders") setOpen(true);
+    };
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+
+  if (store) return <>{children}</>;
+  return (
+    <details
+      open={open}
+      onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}
+      className="group flex flex-col gap-6"
+    >
+      <summary className="inline-flex cursor-pointer list-none items-center gap-2 self-start rounded-lc-nub border border-lc-line bg-lc-well/60 px-4 py-2.5 text-[15px] font-semibold text-lc-chalk transition-colors hover:border-lc-keyline hover:bg-lc-well [&::-webkit-details-marker]:hidden">
+        <Icon name="next" size="sm" className="transition-transform duration-150 group-open:rotate-90" />
+        <span>{open ? `Hide the ${count} modders` : `Support the ${count} modders behind the circuits and cars`}</span>
+      </summary>
+      {children}
+    </details>
   );
 }
 
