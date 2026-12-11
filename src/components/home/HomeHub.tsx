@@ -391,10 +391,6 @@ export const HomeHub: React.FC<{ data: HomeData }> = ({ data: built }) => {
         </Button>
       </div>
       <div ref={rootRef} className="flex h-dvh flex-col bg-lc-void text-lc-chalk">
-        {/* Read by screen readers and search engines */}
-        <h1 className="sr-only">{tx("heading")}</h1>
-        <p className="sr-only">{SITE_DESCRIPTION}</p>
-
         <header className={`flex shrink-0 flex-wrap items-center gap-x-3 gap-y-3 pt-[max(1rem,env(safe-area-inset-top))] pb-4 sm:gap-x-6 ${GUTTER}`}>
           <LibreCorsaLogo variant="compact" size="sm" />
           {/* A pointer click picks a tab without leaving the cursor's volt on it (Drive keeps the one volt fill); keys
@@ -433,6 +429,9 @@ export const HomeHub: React.FC<{ data: HomeData }> = ({ data: built }) => {
         </header>
 
         <main className="flex min-h-0 flex-1 flex-col">
+          {/* Read by screen readers and search engines */}
+          <h1 className="sr-only">{tx("heading")}</h1>
+          <p className="sr-only">{SITE_DESCRIPTION}</p>
           {/* pt-2: room for the cursor's ring round the top row, which the scrolling box would clip */}
           <div
             ref={panelRef}

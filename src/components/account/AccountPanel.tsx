@@ -132,6 +132,7 @@ function SignedOut({ where, state, note }: { where: AccountWhere; state: Account
       {/* On /account the page's own heading already says Account */}
       <Card
         title={where === "page" ? tx("titlePage") : tx("title")}
+        titleAs={where === "page" ? "h2" : "h3"}
         description={tx("description")}
       >
         {codeFirst ? codeRow : null}
@@ -280,6 +281,7 @@ function SignedIn({
       {/* Named by its driver name, the way other players know it; no label line above it */}
       <Card
         title={account.driverName ?? tx("signedIn.yourAccount")}
+        titleAs={where === "page" ? "h2" : "h3"}
         description={signedInWith ? tx("signedIn.signedInWith", { ways: signedInWith }) : undefined}
       >
         {firstSyncWaiting ? (
@@ -312,6 +314,7 @@ function SignedIn({
 
       <Card
         title={tx("names.title")}
+        titleAs={where === "page" ? "h2" : "h3"}
         description={tx("names.description")}
       >
         {account.names.length ? (
@@ -338,7 +341,7 @@ function SignedIn({
         ) : null}
       </Card>
 
-      <Card title={tx("ways.title")} description={tx("ways.description")}>
+      <Card title={tx("ways.title")} titleAs={where === "page" ? "h2" : "h3"} description={tx("ways.description")}>
         {offered.map((p) => {
           const id = account.identities.find((i) => i.provider === p);
           return (
@@ -394,7 +397,7 @@ function SignedIn({
         <ErrorLine error={ways.error} className="pt-1" />
       </Card>
 
-      <Card title={tx("devices.title")} description={tx("devices.description")}>
+      <Card title={tx("devices.title")} titleAs={where === "page" ? "h2" : "h3"} description={tx("devices.description")}>
         {account.sessions.map((s) => (
           <SettingRow
             key={s.id}
@@ -418,6 +421,7 @@ function SignedIn({
 
       <Card
         title={tx("keys.title")}
+        titleAs={where === "page" ? "h2" : "h3"}
         description={tx("keys.description")}
       >
         {account.keys.length ? (
@@ -452,7 +456,7 @@ function SignedIn({
         <ErrorLine error={keys.error} className="pt-1" />
       </Card>
 
-      <Card title={tx("delete.title")}>
+      <Card title={tx("delete.title")} titleAs={where === "page" ? "h2" : "h3"}>
         <SettingRow label={tx("delete.label")} hint={tx("delete.hint")}>
           <Button size="sm" variant="danger" icon={<Icon name="delete" />} onClick={() => setDeleting(true)}>
             {tx("delete.button")}
