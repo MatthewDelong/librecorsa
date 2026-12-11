@@ -61,9 +61,8 @@ export const WhatsNewPanel: React.FC<{ days: readonly WhatsNewDay[] | null }> = 
               rel="noopener"
               onClick={() => countSupportPress("whats-new", "page")}
               onPointerEnter={focusOnHover}
-              className={`inline-flex items-center gap-1.5 rounded-lc-nub text-[14px] ${linkClass}`}
+              className={`inline-flex items-center gap-1 rounded-lc-nub text-[14px] ${linkClass}`}
             >
-              <Icon name="support" size="xs" className="text-lc-volt" />
               {th("support")}
             </a>
           )}

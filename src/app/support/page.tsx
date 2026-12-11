@@ -48,11 +48,6 @@ export default function SupportPage() {
           I’m Alp. I build LibreCorsa solo as a side project. It’s free for everyone, with no ads.
         </p>
         <OutsideStore>
-          <p className={READ}>
-            Running the servers for leaderboards, multiplayer races, accounts, and car and circuit downloads costs money
-            every month, especially as the player base grows. If you race regularly, monthly support is the best way to
-            keep it running.
-          </p>
           <SupportGoal />
           <div className="flex flex-wrap items-center gap-x-3 gap-y-3 pt-1">
             <MonthlyButton placement="support-page" />

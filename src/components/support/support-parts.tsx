@@ -9,6 +9,7 @@ import { cx } from "@/components/ui/styles";
 import { SiteSection } from "@/components/home/SitePage";
 import { withBasePath } from "@/lib/base-path";
 import type { SupportLink } from "@/lib/modder-support";
+import { fetchSiteTotals } from "@/lib/net/board-client";
 import { getOrCreateDriverKey } from "@/lib/net/driver-key";
 import { SUPPORT_MONTHLY_URL, SUPPORT_URL } from "@/lib/site";
 import { fetchSupporterCode, fetchSupporterCredits, fetchSupportProgress, setSupporterCredit, type SupporterCode, type SupportProgress } from "@/lib/support-goal";
@@ -120,11 +121,35 @@ function useSupportProgress(): SupportProgress | null | undefined {
   return progress;
 }
 
-/** What donations are for, with no amount or target: they keep the online side running */
+/** Rounded-down driver milestone for matter-of-fact copy, e.g. 277,935 -> "270,000+" */
+function driverCountLabel(drivers: number | null | undefined): string | null {
+  if (typeof drivers !== "number" || drivers < 1000) return null;
+  const step = drivers >= 100_000 ? 10_000 : drivers >= 10_000 ? 5_000 : 1_000;
+  const floored = Math.floor(drivers / step) * step;
+  return `${floored.toLocaleString("en-US")}+`;
+}
+
+let driversRead: Promise<number | null> | null = null;
+
+/** What donations are for, grounded in the live number of drivers on the boards */
 export function SupportGoal({ className }: { className?: string }) {
+  const [drivers, setDrivers] = useState<number | null>(null);
+  useEffect(() => {
+    let live = true;
+    driversRead ??= fetchSiteTotals()
+      .then((t) => t?.drivers ?? null)
+      .catch(() => null);
+    void driversRead.then((n) => live && setDrivers(n));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const audience = driverCountLabel(drivers);
   return (
-    <p className={cx("lc-body m-0 text-[17px] leading-relaxed text-lc-fog", className)}>
-      Donations keep multiplayer, online races, and the leaderboards running for everyone.
+    <p className={cx("lc-body m-0 text-[16px] leading-[1.6] text-lc-fog", className)}>
+      {audience
+        ? `Donations cover monthly server, multiplayer, leaderboard, and asset hosting costs for ${audience} drivers. If you race regularly, monthly support is the easiest way to help keep it running.`
+        : "Donations cover monthly server, multiplayer, leaderboard, and asset hosting costs. If you race regularly, monthly support is the easiest way to help keep it running."}
     </p>
   );
 }

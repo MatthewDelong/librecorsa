@@ -220,7 +220,6 @@ export const HomeDownloads: React.FC<{ variant: "hub" | "page" }> = ({ variant }
             onClick={() => countSupportPress("downloads", "page")}
             className={`inline-flex items-center gap-1.5 pointer-coarse:min-h-11 ${TEXT_LINK}`}
           >
-            <Icon name="support" size="xs" className="text-lc-volt" />
             {th("support")}
           </Link>
         )}

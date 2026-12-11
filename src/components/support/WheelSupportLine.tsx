@@ -2,7 +2,6 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslations } from "use-intl/react";
-import { Icon } from "@/components/ui/icons";
 import { withBasePath } from "@/lib/base-path";
 import { isStoreBuild } from "@/lib/store-mode";
 import { readCardState } from "@/lib/support-card";
@@ -89,26 +88,23 @@ export function WheelSupportLine({ ready }: { ready: boolean }) {
 
   if (!shown) return null;
   return (
-    <p ref={ref} className="lc-hint m-0 flex items-center gap-1.5 pt-1 text-lc-fog">
-      <Icon name="support" size="xs" className="shrink-0 text-lc-volt" />
-      <span>
-        {t.rich("supportLine", {
-          link: (chunks) => (
-            <a
-              href={withBasePath("/support")}
-              target="_blank"
-              rel="noopener"
-              onClick={() => {
-                markWheelLineSeen();
-                countSupportPress("wheel-settings", "page");
-              }}
-              className={LINK}
-            >
-              {chunks}
-            </a>
-          ),
-        })}
-      </span>
+    <p ref={ref} className="lc-hint m-0 pt-1">
+      {t.rich("supportLine", {
+        link: (chunks) => (
+          <a
+            href={withBasePath("/support")}
+            target="_blank"
+            rel="noopener"
+            onClick={() => {
+              markWheelLineSeen();
+              countSupportPress("wheel-settings", "page");
+            }}
+            className={LINK}
+          >
+            {chunks}
+          </a>
+        ),
+      })}
     </p>
   );
 }
