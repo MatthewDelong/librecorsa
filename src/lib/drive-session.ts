@@ -9645,13 +9645,13 @@ export class DriveSession {
           const pad = lookPad(pads, settingsNow.device);
           if (pad) {
             const b = freeLookBusy;
-            const steer = settingsNow.padTuning.steerStick;
+            const steer = settingsNow.padTuning.phoneTilt ? "tilt" : settingsNow.padTuning.steerStick;
             if (b.sources !== settingsNow.padTuning.pedalSources || b.wheel !== settingsNow.wheel || b.padId !== pad.id || b.steer !== steer) {
               b.sources = settingsNow.padTuning.pedalSources;
               b.wheel = settingsNow.wheel;
               b.padId = pad.id;
               b.steer = steer;
-              // The right stick steering (#342) is busy too
+              // The right stick steering (#342) is busy too (when phone tilt is not steering)
               b.busy = steer === "right" || rightStickBusy(settingsNow.padTuning.pedalSources, settingsNow.wheel, pad.id);
             }
             if (!b.busy) {
