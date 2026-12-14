@@ -213,6 +213,8 @@ export interface EngineData {
   wetPedalMap?: boolean;
   /** Turbocharger; absent: naturally aspirated */
   turbo?: TurboData;
+  /** Additional turbochargers (twin/quad-turbo setups): each spools independently and adds to total boost */
+  extraTurbos?: TurboData[];
   /**
    * A regulated limit on the power the driven axle's shafts carry, engine and hybrid motor together, as the torque
    * sensors on an LMDh car's driveshafts enforce it: `curve` is that power against engine speed (rpm → kW after the
@@ -234,7 +236,13 @@ export interface EngineData {
   idleRpm: number;
   /** Crank + flywheel + MGU-K/H rotor inertia reflected to the crank (kg·m²) */
   inertia: number;
-  /** Ignition cut held after the limiter trips (s) */
+  /**
+   * One cycle of the rev limiter (s), 1 / its frequency (an Assetto Corsa car's LIMITER_HZ). The limiter holds the
+   * engine at `gears.redline_rpm` by tapering the combustion away just under it (`REV_LIMITER_BAND` in
+   * VehiclePhysics.ts) with the throttle left open: it no longer shuts the throttle for this long, which put the whole
+   * overrun drag on the car at every cut. What this sets now: how long the limiter counts as at work after the engine
+   * last ran in its band, for which the MGU-H's harvest and the 2026 torque arbitration stay off
+   */
   limiterCutS: number;
   /**
    * Share of a change in air density that reaches the engine's torque (0.1: a tenth less air costs 1 %), against the
@@ -587,6 +595,13 @@ export interface AwdData {
      * in the low gears than the high ones (an Assetto Corsa car's ctrl_awd2.ini). Absent: `maxTorqueNm` in every gear
      */
     maxTorqueByGear?: LutPoints;
+    /**
+     * The most torque the coupling carries the other way off the throttle (Nm at the axles): with the primary axle's
+     * wheels held back by the engine (a lift, a down-shift) and running behind the secondary's, it hands the secondary
+     * axle that much of the engine braking at the same `rampNmPerRadS`, on the brakes too, so the primary axle's tyres
+     * don't take all of it. Absent or 0: the coupling lets go off the throttle (it works one way only)
+     */
+    overrunTorqueNm?: number;
   };
   /** The secondary axle's differential: locking = preload + power / coast × the torque the coupling hands it */
   secondaryDiff: DifferentialSettingsUnits;

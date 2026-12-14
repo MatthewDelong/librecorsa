@@ -678,6 +678,17 @@ function axisPedal(pads: readonly PadLike[], b: PedalBinding | null): number {
   return p ? pedalValue(p.axes[b.axis] ?? b.idle, b, 1) : 0;
 }
 
+/** True when a bound wheel steering axis and all bound pedal devices (throttle, brake, clutch) are currently connected */
+export function areBoundWheelDevicesPresent(pads: readonly PadLike[], wheel: WheelSettings): boolean {
+  return (
+    wheel.steer !== null &&
+    findPad(pads, wheel.steer.padId) !== undefined &&
+    (!wheel.throttle || findPad(pads, wheel.throttle.padId) !== undefined) &&
+    (!wheel.brake || findPad(pads, wheel.brake.padId) !== undefined) &&
+    (!wheel.clutch || findPad(pads, wheel.clutch.padId) !== undefined)
+  );
+}
+
 /** The devices a wheel binding names (the steering's, then any separate pedals'); null without a steering binding */
 function boundWheelDevices(wheel: WheelSettings): string | null {
   return wheel.steer
@@ -696,6 +707,8 @@ export class DeviceInputReader {
   private wheelPresent = false;
   /** RT / LT read as buttons that were down last frame (by button index), for their press / release hysteresis */
   private triggersDown = new Set<number>();
+  /** The device without the standard layout that drove last frame with no steering bound ("legacy"); null with none */
+  private legacyPadId: string | null = null;
   /**
    * `read` runs every frame and used to build three sets and two closures each time. Two sets of each are filled in
    * turn instead: a frame clears and fills one while the frame before it keeps the other, which is what the edges are
@@ -746,12 +759,8 @@ export class DeviceInputReader {
     const frame: DeviceFrame = { throttle: 0, brake: 0, clutch: 0, handbrake: 0, boostHeld: false, pressed, source: null };
     const wheel = settings.wheel;
     const wheelPad = wheel.steer ? findPad(pads, wheel.steer.padId) : undefined;
-    // Pedals on their own USB device count too: losing the brake pedal silently is worse than losing the wheel
-    const present =
-      wheelPad !== undefined &&
-      (!wheel.throttle || findPad(pads, wheel.throttle.padId) !== undefined) &&
-      (!wheel.brake || findPad(pads, wheel.brake.padId) !== undefined) &&
-      (!wheel.clutch || findPad(pads, wheel.clutch.padId) !== undefined);
+    // Pedals on their own USB device count too: losing the brake or clutch pedal silently is worse than losing the wheel
+    const present = areBoundWheelDevicesPresent(pads, wheel);
     // Lost means the same bound devices were all connected last frame and one is gone now: clearing or rebinding the
     // steering (or the pedals) with everything plugged in is a settings change, not an unplug
     const devices = boundWheelDevices(wheel);
@@ -794,7 +803,10 @@ export class DeviceInputReader {
           break;
         }
       }
-      const pad = controller ?? pads[0];
+      // With no steering bound, the device that drove last frame keeps the car while it is plugged in: a button box
+      // or a second interface showing up in a lower slot does not take it (#432). A standard controller still does
+      const pad = controller ?? (this.legacyPadId !== null ? findPad(pads, this.legacyPadId) : undefined) ?? pads[0];
+      this.legacyPadId = pad && pad.mapping !== "standard" ? pad.id : null;
       if (pad) {
         const rawStickX = pad.axes[0] || 0;
         if (pad.mapping === "standard") {

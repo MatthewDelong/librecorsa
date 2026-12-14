@@ -16,7 +16,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Trend } from "@/components/ui/icons";
 import type { CarTelemetry, LiveTunerPatch, LiveTunerState, PitStrategyState, TireCompound } from "@/types/f1";
 import type { LapDeltaTracker } from "@/lib/sim/lap-delta";
-import { HUD_TOGGLE_EVENT } from "@/lib/input/bindings";
+import { dialForCharacter, HUD_TOGGLE_EVENT, type MfdDialKey } from "@/lib/input/bindings";
 import {
   carDials,
   dialStep,
@@ -50,14 +50,14 @@ import type { IconName } from "@/components/ui/icons/registry";
 import { CompoundGlyph } from "@/components/ui/badges/CompoundBadge";
 import { useUnits } from "@/lib/settings/ui-prefs";
 import { formatGap, formatTemp } from "./hud-format";
-import { computeRelatives, fuelStrategy, useLapHistory } from "./mfd-data";
+import { computeNearestRelatives, computeRelatives, fuelStrategy, useLapHistory, type LapRecord } from "./mfd-data";
 import { useHudModeRef } from "./hud-mode";
 import { useLiveTelemetry } from "./hot-hud";
 import type { HotTelemetrySource } from "./hot-hud-writer";
 import { SkinButton, SkinPanel, useHudSkin } from "./styles/third-party-skin";
 import { mfdLook, MFD_BODY_H, MFD_W, type MfdLook } from "./mfd/look";
 import { useMfdText, type MfdText } from "./mfd/text";
-import { ControlGlyph, useCloseIsHold, type MfdControl } from "./mfd/MfdPrompts";
+import { ControlGlyph, useCloseIsHold, useMfdBindings, type MfdControl } from "./mfd/MfdPrompts";
 import { CarTab } from "./mfd/CarTab";
 import { PitTab } from "./mfd/PitTab";
 import { EnergySheet, RadarSheet, RelativeSheet, StandingsSheet, TyresSheet, useGapTrends, useGridOrder } from "./mfd/InfoSheets";
@@ -69,6 +69,8 @@ const NAV_KEY = "lc.mfd";
 const PLANS_KEY = "lc.mfdPitPlans";
 
 const TAB_ICON: Record<MfdTab, IconName> = { car: "tractionControl", pit: "pitLane", info: "lapTimes" };
+/** What each dial key does on the MFD (mfd-tabs.ts) */
+const DIAL_PRESS: Record<MfdDialKey, MfdPress> = { mfdUp: "up", mfdDown: "down", mfdPrev: "left", mfdNext: "right" };
 
 const FALLBACK_TUNER: LiveTunerState = {
   tcLevel: 5,
@@ -167,6 +169,18 @@ export interface MultiPageMfdProps {
   source?: HotTelemetrySource | null;
 }
 
+const EMPTY_RELATIVES: readonly import("./mfd-data").RelativeRow[] = [];
+
+function hasRelativeTargets(t: CarTelemetry): boolean {
+  const standings = t.race?.standings;
+  if (standings) {
+    for (let i = 0; i < standings.length; i++) {
+      if (!standings[i].isPlayer && standings[i].trackS !== undefined) return true;
+    }
+  }
+  return Boolean(t.peers && t.peers.length > 0);
+}
+
 export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
   telemetry,
   onChangeTuner,
@@ -188,7 +202,6 @@ export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
   const hudModeRef = useHudModeRef();
   const tuner = t.liveTuner ?? FALLBACK_TUNER;
   const laps = useLapHistory(t);
-  const fuel = fuelStrategy(t, laps, trackLengthM);
   const battery = hasBattery(t, tuner);
   const fuelInUse = useFuelInUse(t);
 
@@ -198,7 +211,6 @@ export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
     setPresets(loadPlayerSettings().tunerPresets);
     return subscribePlayerSettings((next) => setPresets(next.tunerPresets));
   }, []);
-  const presetAt = matchingLiveTunerPresetIndex(presets, t.liveTuner);
   const dials = useMemo(() => carDials(tuner, presets.length), [tuner, presets.length]);
 
   const sheets = useMemo<MfdSheet[]>(() => {
@@ -253,17 +265,18 @@ export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
   }, []);
 
   // What a press does to the car or the crew
-  const live = useRef({ t, tuner, dials, presets, presetAt, plans, compounds, onChangeTuner, onChangePitStrategy, savePlans });
-  live.current = { t, tuner, dials, presets, presetAt, plans, compounds, onChangeTuner, onChangePitStrategy, savePlans };
+  const live = useRef({ t, tuner, dials, presets, plans, compounds, onChangeTuner, onChangePitStrategy, savePlans });
+  live.current = { t, tuner, dials, presets, plans, compounds, onChangeTuner, onChangePitStrategy, savePlans };
   const stepDial = useCallback((row: number, dir: -1 | 1) => {
     const L = live.current;
     const dial = L.dials[row];
     if (!dial) return;
     if (dial.id === "mps") {
       if (!L.presets.length) return;
-      const from = L.presetAt >= 0 ? L.presetAt : dir > 0 ? -1 : L.presets.length;
+      const presetAt = matchingLiveTunerPresetIndex(L.presets, L.t.liveTuner);
+      const from = presetAt >= 0 ? presetAt : dir > 0 ? -1 : L.presets.length;
       const at = Math.max(0, Math.min(L.presets.length - 1, from + dir));
-      if (at === L.presetAt) return;
+      if (at === presetAt) return;
       const preset = L.presets[at];
       const patch = resolveLiveTunerPresetPatch(preset, L.t.liveTuner);
       if (Object.keys(patch).length > 0) L.onChangeTuner?.(patch);
@@ -282,7 +295,7 @@ export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
   }, []);
   const savePreset = useCallback(() => {
     const L = live.current;
-    const at = L.presetAt;
+    const at = matchingLiveTunerPresetIndex(L.presets, L.t.liveTuner);
     if (at < 0 || !L.t.liveTuner) return;
     const settings = loadPlayerSettings();
     const tunerPresets = settings.tunerPresets.map((p, i) => (i === at ? captureLiveTunerPreset(L.t.liveTuner!, p) : p));
@@ -328,7 +341,11 @@ export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
     [autoFold, clearFold, stepDial, stepPit]
   );
 
-  // The pad's D-pad and the MFD buttons (drive-session dispatches them by binding), and the keys , . − = for the D-pad
+  // The pad's D-pad, the MFD buttons and the dial keys (drive-session dispatches them by binding); and a dial still on
+  // its original key (− = , .), read here by the character typed as it always was (dialForCharacter)
+  const { keys } = useMfdBindings();
+  const keysRef = useRef(keys);
+  keysRef.current = keys;
   useEffect(() => {
     const dpad = (p: MfdPress) => () => {
       if (hudModeRef.current === "live") press(p);
@@ -352,19 +369,10 @@ export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
     const onKey = (e: KeyboardEvent) => {
       // With Alt held these keys move the camera instead (drive-session)
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || hudModeRef.current !== "live" || e.altKey) return;
-      const p: MfdPress | null =
-        e.key === "," || e.key === "<"
-          ? "left"
-          : e.key === "." || e.key === ">"
-            ? "right"
-            : e.key === "-" || e.key === "_"
-              ? "down"
-              : e.key === "=" || e.key === "+"
-                ? "up"
-                : null;
-      if (!p) return;
+      const dial = dialForCharacter(keysRef.current, e.key, e.code);
+      if (!dial) return;
       e.preventDefault();
-      press(p);
+      press(DIAL_PRESS[dial]);
     };
     window.addEventListener("keydown", onKey);
     return () => {
@@ -384,10 +392,14 @@ export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
   );
 
   const code = playerCode ?? text.rel.you;
-  const rows = useMemo(() => computeRelatives(t, tracker, trackLengthM, compound, code), [t, tracker, trackLengthM, compound, code]);
-  const trends = useGapTrends(rows, t.lapCount, t.runId ?? 0);
+  const relArgsRef = useRef({ t, tracker, trackLengthM, compound, code });
+  relArgsRef.current = { t, tracker, trackLengthM, compound, code };
+  const getRelativesOnLap = useCallback(() => {
+    const a = relArgsRef.current;
+    return hasRelativeTargets(a.t) ? computeRelatives(a.t, a.tracker, a.trackLengthM, a.compound, a.code) : EMPTY_RELATIVES;
+  }, []);
+  const trends = useGapTrends(getRelativesOnLap, t.lapCount, t.runId ?? 0);
   const grid = useGridOrder(t);
-  const inPit = useMemo(() => new Set((standings ?? []).filter((s) => s.inPit).map((s) => s.driverCode)), [standings]);
   const tabs = mfdTabs(ctx.pit);
   const tabName = nav.tab === "info" ? `${text.tabs.info} · ${text.sheets[nav.sheet]}` : text.tabs[nav.tab];
 
@@ -399,7 +411,17 @@ export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
         </span>
         <span className={`${look.label} ${look.dim}`}>{nav.tab === "info" ? text.sheets[nav.sheet] : text.tabs[nav.tab]}</span>
         <span className="flex min-w-0 flex-1 overflow-hidden">
-          <PillSummary t={t} nav={nav} tuner={tuner} rows={rows} look={look} text={text} laps={laps.length} fuelInUse={fuelInUse} />
+          <PillSummary
+            t={t}
+            nav={nav}
+            tuner={tuner}
+            tracker={tracker}
+            trackLengthM={trackLengthM}
+            look={look}
+            text={text}
+            laps={laps.length}
+            fuelInUse={fuelInUse}
+          />
         </span>
         <button type="button" onClick={() => point({ folded: false })} className="flex shrink-0 items-center gap-1" title={text.open} aria-label={text.open}>
           <ControlGlyph control="page" />
@@ -420,51 +442,157 @@ export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
     );
   }
 
+  return (
+    <MfdExpandedBody
+      t={t}
+      tuner={tuner}
+      nav={nav}
+      tabs={tabs}
+      tabName={tabName}
+      sheets={sheets}
+      dials={dials}
+      presets={presets}
+      plans={plans}
+      laps={laps}
+      trends={trends}
+      grid={grid}
+      battery={battery}
+      fuelInUse={fuelInUse}
+      tracker={tracker}
+      trackLengthM={trackLengthM}
+      compound={compound}
+      code={code}
+      livePit={Boolean(onChangePitStrategy)}
+      skin={skin !== null}
+      look={look}
+      text={text}
+      onPoint={point}
+      onStepDial={stepDial}
+      onStepPit={stepPit}
+      onSavePreset={savePreset}
+    />
+  );
+};
+
+/** Expanded MFD body, mounted only when `nav.folded` is false so hidden tabs/sheets do zero per-tick work */
+const MfdExpandedBody: React.FC<{
+  t: CarTelemetry;
+  tuner: LiveTunerState;
+  nav: MfdNav;
+  tabs: readonly MfdTab[];
+  tabName: string;
+  sheets: readonly MfdSheet[];
+  dials: ReturnType<typeof carDials>;
+  presets: readonly LiveTunerPreset[];
+  plans: readonly PitPlan[];
+  laps: LapRecord[];
+  trends: ReadonlyMap<string, number>;
+  grid: ReadonlyMap<string, number> | null;
+  battery: boolean;
+  fuelInUse: boolean;
+  tracker: LapDeltaTracker | null;
+  trackLengthM: number;
+  compound: TireCompound;
+  code: string;
+  livePit: boolean;
+  skin: boolean;
+  look: MfdLook;
+  text: MfdText;
+  onPoint: (patch: Partial<MfdNav>) => void;
+  onStepDial: (row: number, dir: -1 | 1) => void;
+  onStepPit: (row: PitRow, dir: -1 | 1) => void;
+  onSavePreset: () => void;
+}> = ({
+  t,
+  tuner,
+  nav,
+  tabs,
+  tabName,
+  sheets,
+  dials,
+  presets,
+  plans,
+  laps,
+  trends,
+  grid,
+  battery,
+  fuelInUse,
+  tracker,
+  trackLengthM,
+  compound,
+  code,
+  livePit,
+  skin,
+  look,
+  text,
+  onPoint,
+  onStepDial,
+  onStepPit,
+  onSavePreset,
+}) => {
   const body =
     nav.tab === "car" ? (
-      <CarTab
+      <ExpandedCarTab
         t={t}
         tuner={tuner}
         dials={dials}
+        presets={presets}
         row={nav.carRow}
-        preset={presetAt >= 0 ? presets[presetAt] : null}
         look={look}
         text={text}
-        onRow={(carRow) => point({ carRow })}
+        onRow={(carRow) => onPoint({ carRow })}
         onStep={(row, dir) => {
-          point({ carRow: row });
-          stepDial(row, dir);
+          onPoint({ carRow: row });
+          onStepDial(row, dir);
         }}
-        onSavePreset={savePreset}
+        onSavePreset={onSavePreset}
       />
     ) : nav.tab === "pit" && t.pit ? (
       <PitTab
         pit={t.pit}
         plans={plans}
         row={nav.pitRow}
-        live={Boolean(onChangePitStrategy)}
+        live={livePit}
         look={look}
         text={text}
-        onRow={(pitRow) => point({ pitRow })}
+        onRow={(pitRow) => onPoint({ pitRow })}
         onStep={(row, dir) => {
-          point({ pitRow: PIT_ROWS.indexOf(row) });
-          stepPit(row, dir);
+          onPoint({ pitRow: PIT_ROWS.indexOf(row) });
+          onStepPit(row, dir);
         }}
       />
     ) : (
       <div className="flex h-full flex-col gap-1.5">
-        <SheetPicker sheets={sheets} sheet={nav.sheet} look={look} text={text} onSheet={(sheet) => point({ sheet, scroll: 0 })} />
+        <SheetPicker sheets={sheets} sheet={nav.sheet} look={look} text={text} onSheet={(sheet) => onPoint({ sheet, scroll: 0 })} />
         <div className="min-h-0 flex-1">
           {nav.sheet === "rel" ? (
-            <RelativeSheet rows={rows} racing={Boolean(t.race)} inPit={inPit} trends={trends} look={look} text={text} />
+            <ExpandedRelativeSheet
+              t={t}
+              tracker={tracker}
+              trackLengthM={trackLengthM}
+              compound={compound}
+              code={code}
+              trends={trends}
+              look={look}
+              text={text}
+            />
           ) : nav.sheet === "stnd" ? (
             <StandingsSheet t={t} laps={laps} scroll={nav.scroll} grid={grid} look={look} text={text} />
           ) : nav.sheet === "tyre" ? (
-            <TyresSheet t={t} fuel={fuel} look={look} text={text} />
+            <ExpandedTyresSheet t={t} laps={laps} trackLengthM={trackLengthM} look={look} text={text} />
           ) : nav.sheet === "radar" ? (
             <RadarSheet t={t} />
           ) : (
-            <EnergySheet t={t} tuner={tuner} fuel={fuel} battery={battery} fuelInUse={fuelInUse} look={look} text={text} />
+            <ExpandedEnergySheet
+              t={t}
+              tuner={tuner}
+              laps={laps}
+              trackLengthM={trackLengthM}
+              battery={battery}
+              fuelInUse={fuelInUse}
+              look={look}
+              text={text}
+            />
           )}
         </div>
       </div>
@@ -477,15 +605,15 @@ export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
         tab={nav.tab}
         look={look}
         text={text}
-        onTab={(tab) => point({ tab })}
-        onNext={() => point({ tab: tabs[(tabs.indexOf(nav.tab) + 1) % tabs.length] })}
+        onTab={(tab) => onPoint({ tab })}
+        onNext={() => onPoint({ tab: tabs[(tabs.indexOf(nav.tab) + 1) % tabs.length] })}
       />
       <div className={`${MFD_BODY_H} min-h-0`}>{body}</div>
-      <Prompts tab={nav.tab} sheet={nav.sheet} look={look} text={text} onClose={() => point({ folded: true })} />
+      <Prompts tab={nav.tab} sheet={nav.sheet} look={look} text={text} onClose={() => onPoint({ folded: true })} />
     </>
   );
 
-  return skin !== null ? (
+  return skin ? (
     <SkinPanel cut="md" className={`pointer-events-auto select-none ${MFD_W}`} innerClassName="flex flex-col gap-2 p-2.5" aria-label={text.tx("panel", { page: tabName })}>
       {content}
     </SkinPanel>
@@ -497,6 +625,76 @@ export const MultiPageMfd: React.FC<MultiPageMfdProps> = ({
       {content}
     </div>
   );
+};
+
+const ExpandedCarTab: React.FC<{
+  t: CarTelemetry;
+  tuner: LiveTunerState;
+  dials: ReturnType<typeof carDials>;
+  presets: readonly LiveTunerPreset[];
+  row: number;
+  look: MfdLook;
+  text: MfdText;
+  onRow: (row: number) => void;
+  onStep: (row: number, dir: -1 | 1) => void;
+  onSavePreset: () => void;
+}> = ({ t, tuner, dials, presets, row, look, text, onRow, onStep, onSavePreset }) => {
+  const presetAt = matchingLiveTunerPresetIndex(presets, t.liveTuner);
+  return (
+    <CarTab
+      t={t}
+      tuner={tuner}
+      dials={dials}
+      row={row}
+      preset={presetAt >= 0 ? presets[presetAt] : null}
+      look={look}
+      text={text}
+      onRow={onRow}
+      onStep={onStep}
+      onSavePreset={onSavePreset}
+    />
+  );
+};
+
+const ExpandedRelativeSheet: React.FC<{
+  t: CarTelemetry;
+  tracker: LapDeltaTracker | null;
+  trackLengthM: number;
+  compound: TireCompound;
+  code: string;
+  trends: ReadonlyMap<string, number>;
+  look: MfdLook;
+  text: MfdText;
+}> = ({ t, tracker, trackLengthM, compound, code, trends, look, text }) => {
+  const standings = t.race?.standings;
+  const rows = useMemo(() => computeRelatives(t, tracker, trackLengthM, compound, code), [t, tracker, trackLengthM, compound, code]);
+  const inPit = useMemo(() => new Set((standings ?? []).filter((s) => s.inPit).map((s) => s.driverCode)), [standings]);
+  return <RelativeSheet rows={rows} racing={Boolean(t.race)} inPit={inPit} trends={trends} look={look} text={text} />;
+};
+
+const ExpandedTyresSheet: React.FC<{
+  t: CarTelemetry;
+  laps: LapRecord[];
+  trackLengthM: number;
+  look: MfdLook;
+  text: MfdText;
+}> = ({ t, laps, trackLengthM, look, text }) => {
+  const fuel = fuelStrategy(t, laps, trackLengthM);
+  return <TyresSheet t={t} fuel={fuel} look={look} text={text} />;
+};
+
+const ExpandedEnergySheet: React.FC<{
+  t: CarTelemetry;
+  tuner: LiveTunerState;
+  laps: LapRecord[];
+  trackLengthM: number;
+  battery: boolean;
+  fuelInUse: boolean;
+  look: MfdLook;
+  text: MfdText;
+}> = ({ t, tuner, laps, trackLengthM, battery, fuelInUse, look, text }) => {
+  const fuel = fuelStrategy(t, laps, trackLengthM);
+  return <EnergySheet t={t} tuner={tuner} fuel={fuel} battery={battery} fuelInUse={fuelInUse} look={look} text={text} />;
 };
 
 /** The tabs along the top, as the F1 MFD's page strip: icon and name, the MFD button's glyph at the end */
@@ -627,12 +825,13 @@ const PillSummary: React.FC<{
   t: CarTelemetry;
   nav: MfdNav;
   tuner: LiveTunerState;
-  rows: ReturnType<typeof computeRelatives>;
+  tracker: LapDeltaTracker | null;
+  trackLengthM: number;
   look: MfdLook;
   text: MfdText;
   laps: number;
   fuelInUse: boolean;
-}> = ({ t, nav, tuner, rows, look, text, laps, fuelInUse }) => {
+}> = ({ t, nav, tuner, tracker, trackLengthM, look, text, laps, fuelInUse }) => {
   const units = useUnits();
   const cls = `lc-data flex items-center gap-2 text-[11px] whitespace-nowrap ${look.ink}`;
   if (nav.tab === "car") {
@@ -654,9 +853,7 @@ const PillSummary: React.FC<{
     );
   }
   if (nav.sheet === "rel") {
-    const i = rows.findIndex((r) => r.isPlayer);
-    const ahead = rows[i - 1];
-    const behind = rows[i + 1];
+    const { ahead, behind } = computeNearestRelatives(t, tracker, trackLengthM);
     return (
       <span className={cls}>
         {ahead ? <span className="inline-flex items-center gap-1"><Trend direction="up" />{ahead.code} {formatGap(ahead.gapS)}</span> : null}

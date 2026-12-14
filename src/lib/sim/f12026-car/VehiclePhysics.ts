@@ -368,6 +368,8 @@ const TREAD_CONDITION_RATE = 1e-6;
 const GRAIN_WEAR_OFF_RATE = 5e-7;
 /** Rolling speed from which a brush tyre's camber thrust is in full (m/s) */
 const CAMBER_THRUST_FULL_MS = 3;
+/** Effective slip angle clamp strictly below ±π/2 (rad, ≈85.9°) so camber thrust cannot push Math.tan across its pole */
+const MAX_EFF_SLIP_ANGLE_RAD = 1.5;
 
 /**
  * Steering shake of a flat-spotted tyre (Nm): one thump per revolution, peaking as the most worn of its sectors comes
@@ -402,6 +404,14 @@ const DIFF_BRAKE_PHASE = [0.02, 0.2] as const;
 const DIFF_POWER_PHASE = [0.1, 0.4] as const;
 const DIFF_TURNED_IN_DEG = [1, 6] as const;
 const DIFF_HISPD_BLEND_KMH = 20;
+/**
+ * The rev limiter's band, as a share of the limiter's rpm: the combustion torque (and a motor's drive) tapers from all
+ * of it this far under the limiter to none at it, so flat out the engine settles inside the band on the torque the road
+ * takes, and past the limiter the engine's overrun drag comes in over the same band. 0.3 %: within 1 km/h of the
+ * limiter's speed at 300 km/h, under every car's gap from its up-shift point to its limiter (1 % at the least) and
+ * inside the 60 rpm the limiter's sound listens under it (scripts/verify/verify-rev-limiter.ts)
+ */
+const REV_LIMITER_BAND = 0.003;
 /** Throttle pedal over which a four-wheel-drive car's centre coupling comes in: open off the throttle */
 const AWD_THROTTLE_ENGAGE = 0.05;
 /** Brake pedal by which the centre coupling has let go: an electronic coupling releases on the brakes (ABS) */
@@ -1750,6 +1760,8 @@ export class VehiclePhysics {
   public turboBoostBar = 1.0;
   /** Boost the turbo has spooled to (`TurboData` units: torque ∝ 1 + boost) */
   private turboBoost = 0;
+  /** Independent boost states for additional turbochargers (`EngineData.extraTurbos`) */
+  private readonly extraTurboBoosts: number[];
   /**
    * The turbo's spool lag shapes the ICE torque: on by default when the engine has `turbo` data; the adapter sets it
    * from its car profile
@@ -2200,6 +2212,7 @@ export class VehiclePhysics {
     this.dragAtElements = cfg.aero.wings.some((w) => w.dragY !== undefined);
     this.wingAeroLag = createWingAeroLagState(this.wings.length);
     this.aeroSideParams = resolveAeroSideForceParams(cfg.aero, ch);
+    this.extraTurboBoosts = new Array(cfg.engine.extraTurbos?.length ?? 0).fill(0);
 
     const modes = cfg.performanceModes;
     this.luts = {
@@ -3196,6 +3209,7 @@ export class VehiclePhysics {
     this.engineOmega = this.config.engine.idleRpm * RPM2RADS;
     this.turboBoostBar = 1.0;
     this.turboBoost = 0;
+    this.extraTurboBoosts.fill(0);
     this.electricOnly = false;
     this.pitEvFired = false;
     this.pitEvSteadyS = 0;
@@ -3329,7 +3343,15 @@ export class VehiclePhysics {
       }
       // A rolling start is a car already driving: its turbo spooled for the road rpm, capped by the wastegate setting
       const turbo = this.config.engine.turbo;
-      this.turboBoost = turbo ? Math.min(turbo.maxBoost * clamp(this.turboWastegateScale, 0.4, 1), turboSteadyBoost(turbo, this.rpm)) : 0;
+      const wgScale = clamp(this.turboWastegateScale, 0.4, 1);
+      this.turboBoost = turbo ? Math.min(turbo.maxBoost * wgScale, turboSteadyBoost(turbo, this.rpm)) : 0;
+      const extraTurbos = this.config.engine.extraTurbos;
+      if (extraTurbos) {
+        for (let i = 0; i < extraTurbos.length; i++) {
+          const et = extraTurbos[i];
+          this.extraTurboBoosts[i] = Math.min(et.maxBoost * wgScale, turboSteadyBoost(et, this.rpm));
+        }
+      }
     }
     this.prevVelocity.copy(this.velocity);
     this.rearKinKey.fill(NaN);
@@ -3445,6 +3467,7 @@ export class VehiclePhysics {
     this.rideRear = 0;
     this.bodySpecificForce.set(0, 0, 0);
     this.turboBoost = 0;
+    this.extraTurboBoosts.fill(0);
     this.ffbSum = 0;
     this.ffbSamples = 0;
     this.telemetry.ffbTorqueNorm = 0;
@@ -3519,7 +3542,8 @@ export class VehiclePhysics {
   public step(dtSeconds: number, inputs: VehicleInputs): void {
     const inp = this.sanitizeInputs(inputs);
     this.handleEdges(inp);
-    this.timeAccumulator = Math.min(this.timeAccumulator + dtSeconds, 0.1);
+    const safeDt = Number.isFinite(dtSeconds) && dtSeconds > 0 ? dtSeconds : 0;
+    this.timeAccumulator = Math.min(this.timeAccumulator + safeDt, 0.1);
     // The steering input arrives once per call: spread its change over the fixed steps this call runs, the wheel's
     // real speed (a step that runs none carries the change on to the next)
     let fixedSteps = 0;
@@ -4238,19 +4262,22 @@ export class VehiclePhysics {
     // With an MGU-H (`ERSData.mguH`), electric turbo assist holds boost on lift and spools the rotor almost instantly
     // whenever the active performance mode deploys (off in CHR / Recharge to maximise ES recovery).
     const turbo = this.config.engine.turbo;
+    const extraTurbos = this.config.engine.extraTurbos;
     if (turbo && this.turbocharged) {
       const mguH = this.config.ers.mguH;
       const mode = this.config.performanceModes[this.performanceMode];
+      const wgScale = clamp(this.turboWastegateScale, 0.4, 1);
+      const plate = Math.max(this.icePlate, this.iceArbPlate);
       // No exhaust while the engine is off: the rotor runs down; wastegate cap scales the max boost ceiling
-      const wgCap = turbo.maxBoost * clamp(this.turboWastegateScale, 0.4, 1);
-      const baseTarget = this.electricOnly ? 0 : Math.min(wgCap, turboBoostAsked(turbo, this.rpm, Math.max(this.icePlate, this.iceArbPlate)));
+      const wgCap = turbo.maxBoost * wgScale;
+      const baseTarget = this.electricOnly ? 0 : Math.min(wgCap, turboBoostAsked(turbo, this.rpm, plate));
       if (mguH && !this.electricDrive && this.ersEnergyJ > 0 && mode.deployFraction > 0) {
         const rpmReady = smoothstep(this.rpm, this.config.engine.idleRpm + 500, 7500);
         const liftFloor = turboSteadyBoost(turbo, this.rpm) * mguH.liftFloorBoostFraction * rpmReady;
         const target = Math.max(baseTarget, liftFloor);
         const tau = target > this.turboBoost ? mguH.spoolUpS : turbo.spoolDownS;
         const deficit = Math.max(0, target - this.turboBoost);
-        this.turboBoost += (target - this.turboBoost) * Math.min(1, dt / tau);
+        this.turboBoost += (target - this.turboBoost) * Math.min(1, dt / Math.max(1e-6, tau));
         if (deficit > 1e-4 && turbo.maxBoost > 0) {
           const motorW = clamp(deficit / turbo.maxBoost, 0, 1) * mguH.motorMaxW;
           const eMotor = Math.min(this.ersEnergyJ, motorW * dt);
@@ -4260,12 +4287,27 @@ export class VehiclePhysics {
       } else {
         // Anti-lag holds the rotor at its floor while the throttle is shut in gear
         const al = turbo.antiLag;
-        const plate = Math.max(this.icePlate, this.iceArbPlate);
         const target = al && !this.electricOnly && this.gear > 0 && this.rpm > al.minRpm && plate < al.belowPlate ? Math.max(baseTarget, al.boost) : baseTarget;
         const tau = target > this.turboBoost ? (turbo.spoolUpS * turbo.spoolRefRpm) / Math.max(this.rpm, this.config.engine.idleRpm) : turbo.spoolDownS;
-        this.turboBoost += (target - this.turboBoost) * Math.min(1, dt / tau);
+        this.turboBoost += (target - this.turboBoost) * Math.min(1, dt / Math.max(1e-6, tau));
       }
-      this.turboBoostBar = 1 + (turbo.displayMaxBoostBar * this.turboBoost) / turbo.maxBoost;
+      if (!Number.isFinite(this.turboBoost)) this.turboBoost = 0;
+      let bar = 1 + (turbo.maxBoost > 0 ? (turbo.displayMaxBoostBar * this.turboBoost) / turbo.maxBoost : 0);
+      if (extraTurbos) {
+        for (let i = 0; i < extraTurbos.length; i++) {
+          const et = extraTurbos[i];
+          const etWgCap = et.maxBoost * wgScale;
+          const etBaseTarget = this.electricOnly ? 0 : Math.min(etWgCap, turboBoostAsked(et, this.rpm, plate));
+          const etAl = et.antiLag;
+          const etTarget = etAl && !this.electricOnly && this.gear > 0 && this.rpm > etAl.minRpm && plate < etAl.belowPlate ? Math.max(etBaseTarget, etAl.boost) : etBaseTarget;
+          const etCur = this.extraTurboBoosts[i];
+          const etTau = etTarget > etCur ? (et.spoolUpS * et.spoolRefRpm) / Math.max(this.rpm, this.config.engine.idleRpm) : et.spoolDownS;
+          const etNext = etCur + (etTarget - etCur) * Math.min(1, dt / Math.max(1e-6, etTau));
+          this.extraTurboBoosts[i] = Number.isFinite(etNext) ? etNext : 0;
+          if (et.maxBoost > 0) bar += (et.displayMaxBoostBar * this.extraTurboBoosts[i]) / et.maxBoost;
+        }
+      }
+      this.turboBoostBar = bar;
     } else {
       this.turboBoostBar = 1;
     }
@@ -4788,7 +4830,8 @@ export class VehiclePhysics {
           // Camber thrust (toward the lean) as a shift of the slip angle. It comes with rolling: a leaning tyre that
           // stands still pushes nowhere, so the shift fades in over the first metres per second
           const camberShift = Math.sin(w.camberLeftRad) * cam.camberGain * Math.min(1, absVx / CAMBER_THRUST_FULL_MS);
-          const tanEff = Math.tan(Math.atan(w.tanSlipAngle) - camberShift);
+          const effSlipAngle = clamp(Math.atan(w.tanSlipAngle) - camberShift, -MAX_EFF_SLIP_ANGLE_RAD, MAX_EFF_SLIP_ANGLE_RAD);
+          const tanEff = Math.tan(effSlipAngle);
           brushForces(bt, w.slipRatio, tanEff, tanPeak, _brush);
           s = _brush.slipNorm;
           // A brush tyre loses grip with its sliding speed (with extra post-peak sensitivity once fully sliding)
@@ -4834,8 +4877,10 @@ export class VehiclePhysics {
         w.combinedSlip = s;
 
         // Low-speed contact damping (keeps a parked car from ringing on the carcass spring)
-        const invMaxX = 1 / (muX * fz);
-        const invMaxY = 1 / (muY * fz);
+        const maxX = muX * fz;
+        const maxY = muY * fz;
+        const invMaxX = maxX > 0 ? 1 / maxX : 0;
+        const invMaxY = maxY > 0 ? 1 / maxY : 0;
         const slipUse = Math.hypot(fx * invMaxX, fy * invMaxY);
         const fade = Math.max(0, 1 - absVx / LOW_SPEED_FADE_MS);
         let use = slipUse;
@@ -5346,6 +5391,10 @@ export class VehiclePhysics {
       this.electricOnly = this.electricDrive?.electricOnly === true;
     }
 
+    // An auto clutch never leaves its engine stopped: whatever dragged it under its stall speed, the starter fires it
+    // again (the stall controller only runs with a manual clutch, so nothing else would)
+    if (!manualClutch && !this.electricOnly && this.engineOmega < stallOmega) this.engineOmega = idleOmega;
+
     // ---- clutch engagement
     const cl = cfg.clutch;
     let engage = 0;
@@ -5373,7 +5422,9 @@ export class VehiclePhysics {
         }
         const lockRpm = biteRpm + (cl.lockRpm - cl.biteRpm);
         const t = clamp((rpm - biteRpm) / (lockRpm - biteRpm), 0, 1);
-        engage = wheelSideRpm >= lockRpm ? 1 : t * t * (3 - 2 * t);
+        // Locked by the wheels only when they turn with the gear: wheels turning against it at speed (a car thrown
+        // backwards) held the clutch shut on the throttle and dragged the engine to a stop it never left
+        engage = wheelSideForwardRpm >= lockRpm ? 1 : t * t * (3 - 2 * t);
         // Anti-stall: off the pedal, with the wheels turning slower than the engine idles, the auto-clutch lets go. The
         // idle controller holds the engine at or above some cars' bite speed, and its torque through the slipping clutch
         // walked a car standing on the grid away. A pedal past 5 % has the whole clutch again, for the launch. Wheels
@@ -5415,7 +5466,17 @@ export class VehiclePhysics {
     }
 
     // ---- ICE (with live Engine Torque Map 1..5)
-    if (rpm >= gb.gears.redline_rpm) this.limiterTimer = eng.limiterCutS;
+    // The rev limiter holds the engine at its limit: it takes the combustion away over a narrow band up to the limiter
+    // (`REV_LIMITER_BAND`) and leaves the throttle open, so the engine's overrun drag doesn't slow the car at each cut
+    // (a limiter that shut the throttle for a cycle took a 488 GTE from 268 to 259 km/h in sixth, again and again).
+    // Past the limiter (a down-shift that lands over it, a wheel in the air) the overrun drag comes in over the same
+    // band, whatever the pedal: nothing burns there
+    const limiterBandRpm = REV_LIMITER_BAND * gb.gears.redline_rpm;
+    const limiterShare = clamp((gb.gears.redline_rpm - rpm) / limiterBandRpm, 0, 1);
+    const limiterOverrun = clamp((rpm - gb.gears.redline_rpm) / limiterBandRpm, 0, 1);
+    // The limiter at work, held for one of its cycles so the hybrid's harvest and torque arbitration don't chatter in
+    // and out with the engine's speed in the band
+    if (limiterShare < 1) this.limiterTimer = eng.limiterCutS;
     const mapIdx = clamp(Math.round(this.engineMap), 1, 5);
     const engineMapTorqueScale = ENGINE_MAP_TORQUE_SCALE[mapIdx - 1] ?? 1.0;
     // The softer low-gear pedal: the driver's own choice (engine maps 4 and 5), and on a power unit with a wet pedal map
@@ -5454,7 +5515,6 @@ export class VehiclePhysics {
       const idleFloor = clamp((eng.idleRpm + 200 - rpm) / 800, 0, 0.15) * idleScale;
       plate = Math.max(this.icePlate, idleFloor);
     }
-    if (this.limiterTimer > 0) plate = 0;
     // A managed up-shift takes the drive away while it lasts: the spark, and with it the MGU-K's deployment below
     const shiftCut = gb.upshiftCutS !== undefined && this.sinceUpshiftS < gb.upshiftCutS;
     // A road car's cut is the driver's foot off: the throttle shuts too, and the engine slows on its overrun drag
@@ -5490,12 +5550,46 @@ export class VehiclePhysics {
     // throttle inside the boost law the curve is the full-load torque, so the share is (1 + boost made, up to the boost
     // asked for) / (1 + the full-load boost)
     const turbo = eng.turbo;
+    const extraTurbos = eng.extraTurbos;
     let boostShare = 1;
     // Share of the curve's torque the lag costs
     let lagShare = 0;
     if (turbo && this.turbocharged) {
-      const wgCap = turbo.maxBoost * clamp(this.turboWastegateScale, 0.4, 1);
-      if (turbo.throttleInBoostLaw) {
+      const wgScale = clamp(this.turboWastegateScale, 0.4, 1);
+      const wgCap = turbo.maxBoost * wgScale;
+      if (extraTurbos && extraTurbos.length > 0) {
+        if (turbo.throttleInBoostLaw) {
+          let fullBoost = turboSteadyBoost(turbo, rpm);
+          const asked0 = Math.min(wgCap, turboBoostAsked(turbo, rpm, plate));
+          let askedBoost = asked0;
+          let liveBoost = Math.min(this.turboBoost, asked0);
+          for (let i = 0; i < extraTurbos.length; i++) {
+            const et = extraTurbos[i];
+            fullBoost += turboSteadyBoost(et, rpm);
+            const askedI = Math.min(et.maxBoost * wgScale, turboBoostAsked(et, rpm, plate));
+            askedBoost += askedI;
+            liveBoost += Math.min(this.extraTurboBoosts[i], askedI);
+          }
+          const full = 1 + fullBoost;
+          boostShare = (1 + liveBoost) / full;
+          lagShare = Math.max(0, askedBoost - liveBoost) / full;
+        } else {
+          let fullSteady = turboSteadyBoost(turbo, rpm);
+          const target0 = Math.min(wgCap, fullSteady * plate);
+          let targetBoost = target0;
+          let liveBoost = Math.min(this.turboBoost, target0);
+          for (let i = 0; i < extraTurbos.length; i++) {
+            const et = extraTurbos[i];
+            const steadyI = turboSteadyBoost(et, rpm);
+            fullSteady += steadyI;
+            const targetI = Math.min(et.maxBoost * wgScale, steadyI * plate);
+            targetBoost += targetI;
+            liveBoost += Math.min(this.extraTurboBoosts[i], targetI);
+          }
+          boostShare = Math.min(1, (1 + liveBoost) / (1 + fullSteady * plate));
+          lagShare = Math.max(0, targetBoost - liveBoost) / (1 + fullSteady * plate);
+        }
+      } else if (turbo.throttleInBoostLaw) {
         const full = 1 + turboSteadyBoost(turbo, rpm);
         const asked = Math.min(wgCap, turboBoostAsked(turbo, rpm, plate));
         boostShare = (1 + Math.min(this.turboBoost, asked)) / full;
@@ -5520,11 +5614,11 @@ export class VehiclePhysics {
     const lugScale = this.stall.stalled ? 0 : manualClutch && rpm < stallRpm ? clamp(rpm / stallRpm, 0, 1) : 1;
     const gearTorqueScale = this.luts.torqueByGear && this.gear > 0 ? this.luts.torqueByGear.evaluate(this.gear) : 1;
     const tCombustionMax =
-      (lugScale * gearTorqueScale * this.luts.power.evaluate(rpm) * engineMapTorqueScale * airShare * ramShare * this.coolantDerate() * 1000) / omegaE;
+      (limiterShare * lugScale * gearTorqueScale * this.luts.power.evaluate(rpm) * engineMapTorqueScale * airShare * ramShare * this.coolantDerate() * 1000) / omegaE;
     const tCombustionFull = plate * tCombustionMax;
     const tCombustion = tCombustionFull * sparkShare;
     const coastSpinScale = this.stall.stalled ? clamp(this.engineOmega / 30, 0, 1) : 1;
-    const tCoast = (1 - plate) * this.luts.coast.evaluate(rpm) * mode.coastTorqueScale * this.engineBrakingScale * coastSpinScale;
+    const tCoast = Math.max(1 - plate, limiterOverrun) * this.luts.coast.evaluate(rpm) * mode.coastTorqueScale * this.engineBrakingScale * coastSpinScale;
     let tIce = tCombustion * boostShare - tCoast;
     // The same at the full spark, for the next step's spark-first split: one read back after the cut would count the cut
     // as the motor's larger share, and a held cut would take more each step
@@ -5776,14 +5870,15 @@ export class VehiclePhysics {
         // Both motors' delivery controls every step, their filters running whatever the car does. The push button asks
         // them for all (`buttonOverride`); an empty battery, a spent lap's ration, the pit limiter holding the car back,
         // the engine's charging first stop both;
-        // the one at the gearbox stops at the limiter and out of the forward gears, the other's out of them too
+        // the one at the gearbox stops past the limiter (the engine driven over it; held on it, the limiter takes its
+        // torque with the engine's, below) and out of the forward gears, the other's out of them too
         const button = acct.buttonOverride === true && this.electricDriveButton;
         const uCrank = edMode.crank ? this.deliveryShare(edMode.crank, luts.crank, this.crankDeliveryFilter, inp, speedKmh, rpm, h) : 0;
         const uAxle = edMode.axle ? this.deliveryShare(edMode.axle, luts.axle, this.axleDeliveryFilter, inp, speedKmh, rpm, h) : 0;
         let u = button ? 1 : uCrank;
         let uF = button ? 1 : uAxle;
         if (edSoc <= 0 || !inRation || this.electricDrivePitLimited || chargeFirst) u = uF = 0;
-        if (this.gear <= 0 || rpm >= gb.gears.redline_rpm || !coupledEd) u = 0;
+        if (this.gear <= 0 || limiterOverrun >= 1 || !coupledEd) u = 0;
         if (this.gear <= 0 || !this.luts.eAxle) uF = 0;
         u *= sustain;
         uF *= sustain;
@@ -5878,7 +5973,15 @@ export class VehiclePhysics {
         const eRoomJ = Math.min(ers.ERS_MAX_CHARGE - this.ersEnergyJ, arbBudgetJ);
         const roomMaxNm = eRoomJ / Math.max(1e-6, ers.harvestEfficiency * h * omegaE);
         const roomHeadroomNm = Math.max(0, roomMaxNm - Math.max(0, -tK));
-        const arbBoostShare = turbo && this.turbocharged ? Math.min(1, (1 + this.turboBoost) / (1 + turboSteadyBoost(turbo, rpm))) : 1;
+        let arbLiveBoost = this.turboBoost;
+        let arbSteadyBoost = turbo ? turboSteadyBoost(turbo, rpm) : 0;
+        if (extraTurbos) {
+          for (let i = 0; i < extraTurbos.length; i++) {
+            arbLiveBoost += this.extraTurboBoosts[i];
+            arbSteadyBoost += turboSteadyBoost(extraTurbos[i], rpm);
+          }
+        }
+        const arbBoostShare = turbo && this.turbocharged ? Math.min(1, (1 + arbLiveBoost) / (1 + arbSteadyBoost)) : 1;
         const tIceCapNm = tCombustionMax * sparkShare * arbBoostShare * this.damagePowerMult;
         const iceHeadroomNm = Math.max(0, tIceCapNm - tIce);
         const tArb = Math.min(mgukHeadroomNm, roomHeadroomNm, iceHeadroomNm) * arbWeight;
@@ -5901,7 +6004,9 @@ export class VehiclePhysics {
       const fillCap = Math.min(this.luts.mgukDeploy.evaluate(rpm), fillW / kOmega);
       tK = Math.max(tK, Math.min(fillCap * motorShare, tK + turboDeficit));
     }
-    if (this.limiterTimer > 0 && tK > 0) tK = 0;
+    // The limiter takes the motor's drive away with the engine's, over the same band; so does damage that puts the car
+    // out (`damagePowerMult`: a hybrid would otherwise creep on on its motor with the engine dead)
+    if (tK > 0) tK *= limiterShare * this.damagePowerMult;
     // A regulated limit on the power at the driven shafts (`EngineData.outputPowerCap`), which carry the crank's torque
     // less the gearbox's losses: the engine gives way to the motor's deployment, then the motor to the limit
     const powerCap = this.luts.powerCap;
@@ -6023,7 +6128,7 @@ export class VehiclePhysics {
         // Its share as Assetto Corsa's battery let it have (`ElectricDriveAccounting`), eased off from 12 % to 25 % wheelspin
         if (acAxleShare > 0 && grounded) {
           const spin = Math.max(W[el].slipRatio, W[er].slipRatio);
-          eAxleNm = table * acAxleShare * clamp((0.25 - spin) / 0.13, 0, 1);
+          eAxleNm = table * acAxleShare * clamp((0.25 - spin) / 0.13, 0, 1) * this.damagePowerMult;
           wW[el] += (left * eAxleNm * h) / Iw[el];
           wW[er] += ((1 - left) * eAxleNm * h) / Iw[er];
         }
@@ -6033,14 +6138,14 @@ export class VehiclePhysics {
           const luts = this.deliveryLuts[this.electricDriveMode] ?? this.deliveryLuts[0];
           const spin = Math.max(W[el].slipRatio, W[er].slipRatio);
           const share = this.deliveryShare(edMode.axle, luts.axle, this.axleDeliveryFilter, inp, speedKmh, rpm, h);
-          eAxleNm = table * share * clamp((0.25 - spin) / 0.13, 0, 1) * edHeld;
+          eAxleNm = table * share * clamp((0.25 - spin) / 0.13, 0, 1) * edHeld * this.damagePowerMult;
           wW[el] += (left * eAxleNm * h) / Iw[el];
           wW[er] += ((1 - left) * eAxleNm * h) / Iw[er];
         }
       } else if (this.gear > 0 && inp.throttle > 0 && grounded) {
         const spin = Math.max(W[el].slipRatio, W[er].slipRatio);
         const held = bat ? clamp(this.eAxleCharge / E_AXLE_FADE_CHARGE, 0, 1) : 1;
-        eAxleNm = table * clamp(inp.throttle, 0, 1) * clamp((0.25 - spin) / 0.13, 0, 1) * held;
+        eAxleNm = table * clamp(inp.throttle, 0, 1) * clamp((0.25 - spin) / 0.13, 0, 1) * held * this.damagePowerMult;
         wW[el] += (left * eAxleNm * h) / Iw[el];
         wW[er] += ((1 - left) * eAxleNm * h) / Iw[er];
       }
@@ -6127,8 +6232,9 @@ export class VehiclePhysics {
     let lockTorque = diff.preload;
     // Four-wheel drive (`AwdData`): the centre coupling's row and the coupled axle's differential. The coupling row
     // (J = ½ on each coupled wheel, −½ on each driven one; its impulse is the coupled axle's torque × h) is a damper of
-    // `rampNmPerRadS`, implicit as the halfshafts' soft rows (γ = 1 / (h · ramp), no spring), clamped one way: in the
-    // drive direction (backwards in reverse), up to `maxTorqueNm`, and only on the throttle
+    // `rampNmPerRadS`, implicit as the halfshafts' soft rows (γ = 1 / (h · ramp), no spring), clamped: in the drive
+    // direction (backwards in reverse) up to `maxTorqueNm`, only on the throttle; the other way up to `overrunTorqueNm`
+    // (none unless the car has one), only off it
     const awd = cfg.awd;
     let accX = 0;
     let accS = 0;
@@ -6155,8 +6261,17 @@ export class VehiclePhysics {
       // forward gear; reverse and neutral, and every car without one, the one figure
       const byGear = awd.centre.maxTorqueByGear && this.gear > 0 ? this.luts.awdCentreByGear : null;
       const cap = (byGear ? byGear.evaluate(this.gear) : awd.centre.maxTorqueNm) * gate * h;
-      if (ratio < 0) xLo = -cap;
-      else xHi = cap;
+      // Off the throttle a coupling with an overrun torque (`overrunTorqueNm`) stays partly closed the other way, the
+      // driven axle's wheels held back by the engine running behind the coupled one's: it hands the coupled axle that
+      // much of the engine braking, on the brakes too
+      const capOverrun = (awd.centre.overrunTorqueNm ?? 0) * (1 - clamp(inp.throttle / AWD_THROTTLE_ENGAGE, 0, 1)) * h;
+      if (ratio < 0) {
+        xLo = -cap;
+        xHi = capOverrun;
+      } else {
+        xHi = cap;
+        xLo = -capOverrun;
+      }
       mS = 1 / (1 / Iw[sl] + 1 / Iw[sr]);
       const sd = awd.secondaryDiff;
       lockPowerS = sd.power * sd.friction_faces * cot(sd.power_ramp_deg);
@@ -6270,7 +6385,15 @@ export class VehiclePhysics {
       }
       const turbo = eng.turbo;
       if (charge < 1 && acct.heatChargePerS && turbo && turbo.maxBoost > 0 && !(acct.buttonOverride && this.electricDriveButton)) {
-        gainPerS += acct.heatChargePerS * clamp(this.turboBoost / turbo.maxBoost, 0, 1);
+        let liveB = this.turboBoost;
+        let maxB = turbo.maxBoost;
+        if (eng.extraTurbos) {
+          for (let i = 0; i < eng.extraTurbos.length; i++) {
+            liveB += this.extraTurboBoosts[i];
+            maxB += eng.extraTurbos[i].maxBoost;
+          }
+        }
+        gainPerS += acct.heatChargePerS * clamp(liveB / maxB, 0, 1);
       }
       // The engine's charging through the motor at the gearbox
       const engineInW = E_AXLE_CHARGE_EFFICIENCY * edGenNm * Math.abs(this.engineOmega);
